@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drive Bridge</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 760px; margin: 24px auto; padding: 0 16px; color: #1f2937; }
+  h1 { font-size: 22px; } h2 { font-size: 17px; margin-top: 28px; }
+  .card { border: 1px solid #d1d5db; border-radius: 10px; padding: 16px; margin: 12px 0; }
+  .ok { color: #047857; font-weight: 600; } .bad { color: #b91c1c; font-weight: 600; }
+  textarea, input { width: 100%; box-sizing: border-box; font-family: monospace; padding: 8px; border: 1px solid #9ca3af; border-radius: 6px; }
+  textarea { height: 90px; }
+  button { background: #2563eb; color: #fff; border: 0; border-radius: 6px; padding: 9px 16px; font-size: 15px; cursor: pointer; margin-top: 8px; }
+  button.secondary { background: #6b7280; }
+  a.btn { display: inline-block; background: #047857; color: #fff; border-radius: 6px; padding: 9px 16px; text-decoration: none; margin-top: 8px; }
+  .msg { margin-top: 8px; white-space: pre-wrap; } .muted { color: #6b7280; font-size: 14px; }
+</style>
+</head>
+<body>
+<h1>Drive Bridge</h1>
+<div class="card" id="state">Checking…</div>
+
+<h2>Step 1 – Google client file</h2>
+<div class="card">
+  <p class="muted">Open the JSON file you downloaded from Google Cloud (Desktop app client), copy all of its text and paste it here.
+  It is stored only inside this app and is never shown again.</p>
+  <textarea id="client" placeholder='{"installed": {...}}'></textarea>
+  <button onclick="saveClient()">Save</button>
+  <div class="msg" id="m1"></div>
+</div>
+
+<h2>Step 2 – Sign in to Google</h2>
+<div class="card">
+  <p class="muted">Google will show a warning that the app is not verified. This is expected for a private app:
+  choose <b>Advanced</b> and continue to <b>Ilya HA Bridge</b>, then allow access to Google Drive.</p>
+  <button onclick="start()">Create sign-in link</button>
+  <div class="msg" id="m2"></div>
+</div>
+
+<h2>Step 3 – Paste the address</h2>
+<div class="card">
+  <p class="muted">After you allow access, the browser opens a page that cannot be reached (127.0.0.1). That is expected.
+  Copy the full address from the address bar of that page and paste it here.</p>
+  <input id="back" placeholder="http://127.0.0.1:8765/?state=...&code=...">
+  <button onclick="finish()">Connect</button>
+  <div class="msg" id="m3"></div>
+</div>
+
+<h2>Disconnect</h2>
+<div class="card">
+  <p class="muted">Removes Google access from this app and revokes it at Google.</p>
+  <button class="secondary" onclick="disconnect()">Disconnect from Google</button>
+  <div class="msg" id="m4"></div>
+</div>
+
+<script>
+async function call(path, body) {
+  const opts = body === undefined ? {} : { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) };
+  const r = await fetch(path, opts);
+  let data = {};
+  try { data = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(data.error || ("Error " + r.status));
+  return data;
+}
+function show(id, text, ok) { const el = document.getElementById(id); el.textContent = text; el.className = "msg " + (ok ? "ok" : "bad"); }
+async function refresh() {
+  const el = document.getElementById("state");
+  try {
+    const s = await call("setup/state");
+    if (!s.connected) { el.innerHTML = '<span class="bad">Not connected.</span> ' + (s.client_saved ? "Client file saved – continue with step 2." : "Start with step 1."); return; }
+    const st = await call("api/status");
+    el.innerHTML = '<span class="ok">Connected</span> to ' + (st.account || "Google Drive") + ".";
+  } catch (e) { el.innerHTML = '<span class="bad">' + e.message + '</span>'; }
+}
+async function saveClient() {
+  try { await call("setup/client", { json: document.getElementById("client").value }); document.getElementById("client").value = ""; show("m1", "Saved.", true); refresh(); }
+  catch (e) { show("m1", e.message, false); }
+}
+async function start() {
+  try {
+    const r = await call("setup/start", {});
+    const el = document.getElementById("m2");
+    el.className = "msg"; el.textContent = "";
+    const a = document.createElement("a"); a.href = r.url; a.target = "_blank"; a.rel = "noopener"; a.className = "btn"; a.textContent = "Open Google sign-in";
+    el.appendChild(a);
+  } catch (e) { show("m2", e.message, false); }
+}
+async function finish() {
+  try { await call("setup/finish", { url: document.getElementById("back").value }); document.getElementById("back").value = ""; show("m3", "Connected.", true); refresh(); }
+  catch (e) { show("m3", e.message, false); }
+}
+async function disconnect() {
+  if (!confirm("Disconnect from Google?")) return;
+  try { await call("setup/disconnect", {}); show("m4", "Disconnected.", true); refresh(); }
+  catch (e) { show("m4", e.message, false); }
+}
+refresh();
+</script>
+</body>
+</html>

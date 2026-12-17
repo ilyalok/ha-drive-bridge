@@ -35,6 +35,18 @@ Data is fetched directly from Google to the owner's Home Assistant server at hom
 Nothing is stored by this app outside that server, and no data is sent to any
 other service by the app.
 
+## Installation in Home Assistant
+
+1. Settings → Apps → Install app → ⋮ → Repositories → add
+   `https://github.com/ilyalok/ha-drive-bridge`.
+2. Install **Drive Bridge**, start it, and follow the steps on its page.
+
+Full details and the list of endpoints: [drive_bridge/DOCS.md](drive_bridge/DOCS.md).
+
+## Tests
+
+`python3 -m pytest tests` runs the safety tests against an in-memory fake of the Drive API.
+
 ## Privacy policy
 
 See [PRIVACY.md](PRIVACY.md).

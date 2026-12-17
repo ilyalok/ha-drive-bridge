@@ -1,0 +1,14 @@
+configuration:
+  protected_folders:
+    name: Protected folders
+    description: >-
+      Top-level Drive folders (by name or ID) in which nothing may be changed:
+      no move, rename, new folder or trash, inside them or into them.
+  hidden_folders:
+    name: Hidden folders
+    description: >-
+      Top-level Drive folders (by name or ID) that the app treats as if they
+      did not exist: they are never listed, searched, read or changed.
+  max_read_chars:
+    name: Maximum characters per read
+    description: Longer documents are returned in parts (use the offset parameter).

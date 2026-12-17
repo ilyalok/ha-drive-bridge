@@ -1,0 +1,460 @@
+"""Google Drive access with the owner's safety rules built in.
+
+Rules enforced here (not by the caller):
+- Images, videos and audio: only name, type, dates and size are ever returned.
+  Their content, thumbnails, links and photo metadata (e.g. GPS) are never fetched.
+- Hidden folders: treated as if they did not exist (no list, search, read or change).
+- Protected folders: nothing inside them, or moved into them, may be changed.
+- There is no permanent delete, no sharing and no permission change anywhere in
+  this module. "Delete" only moves an item to the Drive trash.
+"""
+import io
+import json
+import os
+import re
+import threading
+import time
+
+import requests
+
+import oauth
+
+API = "https://www.googleapis.com/drive/v3"
+OPTIONS_FILE = os.environ.get("DB_OPTIONS", "/data/options.json")
+
+FOLDER = "application/vnd.google-apps.folder"
+FILE_FIELDS = "id,name,mimeType,modifiedTime,createdTime,size,parents,trashed,webViewLink"
+MAX_DOWNLOAD = 25 * 1024 * 1024
+CACHE_SECONDS = 600
+
+MEDIA_MIME_PREFIXES = ("image/", "video/", "audio/")
+MEDIA_MIME_EXACT = {
+    "application/vnd.google-apps.drawing",
+    "application/vnd.google-apps.photo",
+    "application/vnd.google-apps.video",
+    "application/vnd.google-apps.audio",
+}
+MEDIA_EXT = {
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif",
+    ".raw", ".cr2", ".cr3", ".nef", ".arw", ".dng", ".orf", ".rw2", ".svg",
+    ".mp4", ".mov", ".avi", ".mkv", ".3gp", ".m4v", ".wmv", ".webm", ".mts",
+    ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".amr",
+}
+TEXT_MIME = {"application/json", "application/xml", "application/x-yaml",
+             "application/yaml", "application/javascript", "application/x-sh"}
+TEXT_EXT = {".txt", ".md", ".csv", ".tsv", ".json", ".yaml", ".yml", ".xml", ".py",
+            ".ini", ".cfg", ".conf", ".log", ".html", ".htm", ".js", ".sh", ".toml"}
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+class DriveError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+# ---------------------------------------------------------------- options
+
+def options():
+    try:
+        with open(OPTIONS_FILE) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    return {
+        "protected_folders": [s.strip() for s in data.get("protected_folders", ["Home Assistant"]) if s and s.strip()],
+        "hidden_folders": [s.strip() for s in data.get("hidden_folders", []) if s and s.strip()],
+        "max_read_chars": int(data.get("max_read_chars", 200000)),
+    }
+
+
+# ---------------------------------------------------------------- HTTP
+
+def _request(method, path, params=None, body=None, stream=False):
+    headers = {"Authorization": "Bearer " + oauth.access_token()}
+    resp = requests.request(method, API + path, params=params, json=body,
+                            headers=headers, timeout=60, stream=stream)
+    if resp.status_code >= 400:
+        try:
+            msg = resp.json().get("error", {}).get("message", "")
+        except ValueError:
+            msg = ""
+        if resp.status_code == 404:
+            raise DriveError(404, "Not found.")
+        raise DriveError(resp.status_code, "Google Drive error: " + (msg or str(resp.status_code)))
+    return resp
+
+
+def _get(path, params=None):
+    return _request("GET", path, params).json()
+
+
+# ---------------------------------------------------------------- folder rules
+
+_lock = threading.Lock()
+_parents = {}       # id -> (parents list, time)
+_rules = {"time": 0.0, "root": None, "protected": set(), "hidden": set()}
+
+
+def _root_id():
+    _refresh_rules()
+    return _rules["root"]
+
+
+def _resolve(names_or_ids, root_children):
+    ids = set()
+    by_name = {}
+    for f in root_children:
+        by_name.setdefault(f["name"], []).append(f["id"])
+    for item in names_or_ids:
+        if item in by_name:
+            ids.update(by_name[item])
+        elif re.fullmatch(r"[A-Za-z0-9_\-]{20,}", item):
+            ids.add(item)
+    return ids
+
+
+def _refresh_rules(force=False):
+    with _lock:
+        fresh = time.time() - _rules["time"] < CACHE_SECONDS
+    if fresh and not force:
+        return
+    opts = options()
+    root = _get("/files/root", {"fields": "id"})["id"]
+    children, token = [], None
+    while True:
+        params = {"q": "'root' in parents and mimeType='%s' and trashed=false" % FOLDER,
+                  "fields": "nextPageToken,files(id,name)", "pageSize": 1000}
+        if token:
+            params["pageToken"] = token
+        data = _get("/files", params)
+        children += data.get("files", [])
+        token = data.get("nextPageToken")
+        if not token:
+            break
+    with _lock:
+        _rules["root"] = root
+        _rules["protected"] = _resolve(opts["protected_folders"], children)
+        _rules["hidden"] = _resolve(opts["hidden_folders"], children)
+        _rules["time"] = time.time()
+
+
+def _parents_of(fid):
+    with _lock:
+        item = _parents.get(fid)
+        if item and time.time() - item[1] < CACHE_SECONDS:
+            return item[0]
+    try:
+        parents = _get("/files/" + fid, {"fields": "parents"}).get("parents", [])
+    except DriveError as e:
+        if e.status == 404:
+            parents = []
+        else:
+            raise
+    with _lock:
+        _parents[fid] = (parents, time.time())
+    return parents
+
+
+def _ancestry(fid):
+    """The item itself and all folders above it."""
+    seen, todo = set(), [fid]
+    while todo and len(seen) < 200:
+        cur = todo.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        todo.extend(_parents_of(cur))
+    return seen
+
+
+def _forget(fid):
+    with _lock:
+        _parents.pop(fid, None)
+
+
+def is_hidden(fid):
+    _refresh_rules()
+    return bool(_ancestry(fid) & _rules["hidden"])
+
+
+def is_protected(fid):
+    _refresh_rules()
+    return bool(_ancestry(fid) & _rules["protected"])
+
+
+def _check_visible(fid):
+    if is_hidden(fid):
+        raise DriveError(404, "Not found.")
+
+
+def _check_changeable(fid, what="This item"):
+    _check_visible(fid)
+    if fid in ("root", _root_id()):
+        raise DriveError(403, "The main My Drive folder itself cannot be changed.")
+    if is_protected(fid):
+        raise DriveError(403, what + " is inside a protected folder and cannot be changed.")
+
+
+def _check_destination(fid):
+    _check_visible(fid)
+    if is_protected(fid):
+        raise DriveError(403, "The destination is a protected folder.")
+    meta = _get("/files/" + fid, {"fields": "mimeType,trashed"})
+    if meta.get("mimeType") != FOLDER or meta.get("trashed"):
+        raise DriveError(400, "The destination is not an existing folder.")
+
+
+# ---------------------------------------------------------------- output
+
+def is_media(f):
+    mime = f.get("mimeType", "")
+    ext = os.path.splitext(f.get("name", ""))[1].lower()
+    return mime.startswith(MEDIA_MIME_PREFIXES) or mime in MEDIA_MIME_EXACT or ext in MEDIA_EXT
+
+
+def _clean(f):
+    out = {
+        "id": f.get("id"),
+        "name": f.get("name"),
+        "type": "folder" if f.get("mimeType") == FOLDER else ("media" if is_media(f) else "file"),
+        "mimeType": f.get("mimeType"),
+        "modified": f.get("modifiedTime"),
+        "created": f.get("createdTime"),
+        "trashed": bool(f.get("trashed")),
+    }
+    if f.get("size") is not None:
+        out["size"] = int(f["size"])
+    if f.get("parents"):
+        out["parents"] = f["parents"]
+    if out["type"] != "media" and f.get("webViewLink"):
+        out["link"] = f["webViewLink"]
+    return out
+
+
+def _escape(s):
+    return s.replace("\\", "\\\\").replace("'", "\\'")
+
+
+def _visible_only(files):
+    _refresh_rules()
+    hidden = _rules["hidden"]
+    out = []
+    for f in files:
+        if f["id"] in hidden:
+            continue
+        if hidden and is_hidden(f["id"]):
+            continue
+        out.append(_clean(f))
+    return out
+
+
+# ---------------------------------------------------------------- read operations
+
+def status():
+    about = _get("/about", {"fields": "user(emailAddress,displayName),storageQuota(limit,usage)"})
+    _refresh_rules(force=True)
+    return {
+        "account": about.get("user", {}).get("emailAddress"),
+        "storage": about.get("storageQuota", {}),
+        "protected_folder_ids": sorted(_rules["protected"]),
+        "hidden_folder_count": len(_rules["hidden"]),
+    }
+
+
+def list_folder(folder="root", page=None):
+    folder = folder or "root"
+    _check_visible(folder)
+    params = {"q": "'%s' in parents and trashed=false" % _escape(folder),
+              "fields": "nextPageToken,files(%s)" % FILE_FIELDS,
+              "orderBy": "folder,name", "pageSize": 200}
+    if page:
+        params["pageToken"] = page
+    data = _get("/files", params)
+    return {"folder": folder, "items": _visible_only(data.get("files", [])),
+            "next_page": data.get("nextPageToken")}
+
+
+def search(text, mode="name", page=None):
+    text = (text or "").strip()
+    if not text:
+        raise DriveError(400, "Search text is empty.")
+    field = "fullText" if mode == "content" else "name"
+    params = {"q": "%s contains '%s' and trashed=false" % (field, _escape(text)),
+              "fields": "nextPageToken,files(%s)" % FILE_FIELDS, "pageSize": 100}
+    if page:
+        params["pageToken"] = page
+    data = _get("/files", params)
+    return {"query": text, "mode": field, "items": _visible_only(data.get("files", [])),
+            "next_page": data.get("nextPageToken")}
+
+
+def trashed(page=None):
+    params = {"q": "trashed=true", "fields": "nextPageToken,files(%s)" % FILE_FIELDS,
+              "pageSize": 200, "orderBy": "modifiedTime desc"}
+    if page:
+        params["pageToken"] = page
+    data = _get("/files", params)
+    return {"items": _visible_only(data.get("files", [])), "next_page": data.get("nextPageToken")}
+
+
+def info(fid):
+    _check_visible(fid)
+    f = _get("/files/" + fid, {"fields": FILE_FIELDS})
+    out = _clean(f)
+    out["protected"] = is_protected(fid)
+    return out
+
+
+def path(fid):
+    _check_visible(fid)
+    names, cur, guard = [], fid, 0
+    root = _root_id()
+    while cur and cur != root and guard < 100:
+        f = _get("/files/" + cur, {"fields": "id,name,parents"})
+        names.append(f["name"])
+        parents = f.get("parents") or []
+        cur = parents[0] if parents else None
+        guard += 1
+    return {"id": fid, "path": "/" + "/".join(reversed(names))}
+
+
+def _download(fid, size):
+    if size is not None and int(size) > MAX_DOWNLOAD:
+        raise DriveError(413, "The file is larger than 25 MB and is not read.")
+    resp = _request("GET", "/files/" + fid, {"alt": "media"}, stream=True)
+    buf = io.BytesIO()
+    for chunk in resp.iter_content(65536):
+        buf.write(chunk)
+        if buf.tell() > MAX_DOWNLOAD:
+            raise DriveError(413, "The file is larger than 25 MB and is not read.")
+    return buf.getvalue()
+
+
+def _export(fid, mime):
+    return _request("GET", "/files/%s/export" % fid, {"mimeType": mime}).content
+
+
+def _xlsx_text(data):
+    import openpyxl
+    wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    parts = []
+    for ws in wb.worksheets:
+        parts.append("## Sheet: " + ws.title)
+        for row in ws.iter_rows(values_only=True):
+            if any(v is not None for v in row):
+                parts.append("\t".join("" if v is None else str(v) for v in row))
+    return "\n".join(parts)
+
+
+def _docx_text(data):
+    """Text of a Word file, read with the standard library only."""
+    import zipfile
+    from xml.etree import ElementTree
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            root = ElementTree.fromstring(z.read("word/document.xml"))
+    except (zipfile.BadZipFile, KeyError, ElementTree.ParseError):
+        raise DriveError(415, "This Word file could not be read.")
+    lines = []
+    for p in root.iter(w + "p"):
+        lines.append("".join(t.text or "" for t in p.iter(w + "t")))
+    return "\n".join(lines)
+
+
+def _pdf_text(data):
+    from pypdf import PdfReader
+    reader = PdfReader(io.BytesIO(data))
+    return "\n".join("## Page %d\n%s" % (i + 1, (p.extract_text() or ""))
+                     for i, p in enumerate(reader.pages))
+
+
+def read(fid, offset=0):
+    _check_visible(fid)
+    f = _get("/files/" + fid, {"fields": FILE_FIELDS})
+    if is_media(f):
+        raise DriveError(403, "Images, videos and audio are never read. Only their name, date and size are available.")
+    mime = f.get("mimeType", "")
+    ext = os.path.splitext(f.get("name", ""))[1].lower()
+    if mime == FOLDER:
+        raise DriveError(400, "This is a folder. Use list instead.")
+    if mime == "application/vnd.google-apps.document":
+        text = _export(fid, "text/plain").decode("utf-8", "replace")
+    elif mime == "application/vnd.google-apps.presentation":
+        text = _export(fid, "text/plain").decode("utf-8", "replace")
+    elif mime == "application/vnd.google-apps.spreadsheet":
+        text = _xlsx_text(_export(fid, XLSX))
+    elif mime == "application/pdf":
+        text = _pdf_text(_download(fid, f.get("size")))
+    elif mime == DOCX:
+        text = _docx_text(_download(fid, f.get("size")))
+    elif mime == XLSX:
+        text = _xlsx_text(_download(fid, f.get("size")))
+    elif mime.startswith("text/") or mime in TEXT_MIME or ext in TEXT_EXT:
+        text = _download(fid, f.get("size")).decode("utf-8", "replace")
+    else:
+        raise DriveError(415, "This file type cannot be read as text (%s)." % mime)
+    limit = options()["max_read_chars"]
+    try:
+        offset = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        raise DriveError(400, "offset must be a number.")
+    part = text[offset:offset + limit]
+    nxt = offset + limit if offset + limit < len(text) else None
+    return {"id": fid, "name": f.get("name"), "mimeType": mime, "total_chars": len(text),
+            "offset": offset, "next_offset": nxt, "text": part}
+
+
+# ---------------------------------------------------------------- write operations
+# Each one changes a single item. None of them deletes permanently or shares.
+
+def _valid_name(name):
+    name = (name or "").strip()
+    if not name or len(name) > 255 or "\n" in name or "\r" in name:
+        raise DriveError(400, "The name is empty, too long or has line breaks.")
+    return name
+
+
+def create_folder(name, parent="root"):
+    name = _valid_name(name)
+    parent = parent or "root"
+    _check_destination(parent)
+    f = _request("POST", "/files", {"fields": FILE_FIELDS},
+                 {"name": name, "mimeType": FOLDER, "parents": [parent]}).json()
+    return _clean(f)
+
+
+def rename(fid, name):
+    name = _valid_name(name)
+    _check_changeable(fid)
+    f = _request("PATCH", "/files/" + fid, {"fields": FILE_FIELDS}, {"name": name}).json()
+    return _clean(f)
+
+
+def move(fid, to):
+    _check_changeable(fid)
+    _check_destination(to)
+    if fid in _ancestry(to):
+        raise DriveError(400, "A folder cannot be moved into itself.")
+    cur = _get("/files/" + fid, {"fields": "parents"}).get("parents", [])
+    params = {"fields": FILE_FIELDS, "addParents": to}
+    if cur:
+        params["removeParents"] = ",".join(cur)
+    f = _request("PATCH", "/files/" + fid, params, {}).json()
+    _forget(fid)
+    return _clean(f)
+
+
+def trash(fid):
+    _check_changeable(fid)
+    f = _request("PATCH", "/files/" + fid, {"fields": FILE_FIELDS}, {"trashed": True}).json()
+    return _clean(f)
+
+
+def restore(fid):
+    _check_changeable(fid)
+    f = _request("PATCH", "/files/" + fid, {"fields": FILE_FIELDS}, {"trashed": False}).json()
+    return _clean(f)

@@ -1,0 +1,385 @@
+"""End-to-end tests: a real HTTP server in front of an in-memory fake Google Drive."""
+import io
+import json
+import os
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import pytest
+
+TMP = tempfile.mkdtemp()
+os.environ["DB_SECRET_DIR"] = os.path.join(TMP, "secret")
+os.environ["DB_OPTIONS"] = os.path.join(TMP, "options.json")
+os.environ["DB_ALLOWED_CLIENTS"] = "127.0.0.1"
+os.environ["DB_PORT"] = "0"
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "drive_bridge", "app"))
+sys.path.insert(0, os.path.dirname(__file__))
+
+import drive          # noqa: E402
+import oauth          # noqa: E402
+import redact         # noqa: E402
+import server         # noqa: E402
+from fake_drive import FakeDrive, FOLDER, Resp   # noqa: E402
+
+ACCESS = "ya29.FAKE-ACCESS-TOKEN-abcdef123456"
+REFRESH = "1//FAKE-REFRESH-TOKEN-abcdef123456"
+SECRET = "GOCSPX-FAKE-CLIENT-SECRET-123456"
+
+
+def _docx_bytes():
+    import zipfile
+    xml = ('<?xml version="1.0" encoding="UTF-8"?>'
+           '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+           '<w:body><w:p><w:r><w:t>Hello from </w:t></w:r><w:r><w:t>a Word file</w:t></w:r></w:p>'
+           '<w:p><w:r><w:t>Second line</w:t></w:r></w:p></w:body></w:document>')
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("word/document.xml", xml)
+    return buf.getvalue()
+
+
+def _xlsx_bytes():
+    import openpyxl
+    wb = openpyxl.Workbook()
+    wb.active.title = "Budget"
+    wb.active.append(["item", "price"])
+    wb.active.append(["filament", 89])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _pdf_bytes():
+    from reportlab.pdfgen import canvas
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf)
+    c.drawString(100, 750, "Invoice number 4471")
+    c.save()
+    return buf.getvalue()
+
+
+@pytest.fixture()
+def env(monkeypatch):
+    fake = FakeDrive()
+    fake.add("ha", "Home Assistant", FOLDER)
+    fake.add("bk1", "backup_2026.tar", "application/x-tar", parents=["ha"], blob=b"x")
+    fake.add("priv", "Private", FOLDER)
+    fake.add("privdoc", "secret plans.txt", "text/plain", parents=["priv"], blob=b"hidden content")
+    fake.add("docs", "Documents", FOLDER)
+    fake.add("sub", "Archive", FOLDER, parents=["docs"])
+    fake.add("txt", "notes.txt", "text/plain", parents=["docs"], blob=b"shopping list: milk")
+    fake.add("gdoc", "Plan", "application/vnd.google-apps.document", parents=["docs"], blob=b"Google doc text")
+    fake.add("photo", "IMG_0001.jpg", "image/jpeg", parents=["docs"], blob=b"\xff\xd8JPEGDATA")
+    fake.add("vid", "clip.bin", "application/octet-stream", parents=["docs"], blob=b"x")
+    fake.files["vid"]["name"] = "family.mp4"
+    fake.add("word", "letter.docx", drive.DOCX, parents=["docs"], blob=_docx_bytes())
+    fake.add("xl", "budget.xlsx", drive.XLSX, parents=["docs"], blob=_xlsx_bytes())
+    fake.add("pdf", "invoice.pdf", "application/pdf", parents=["docs"], blob=_pdf_bytes())
+    fake.add("big", "huge.txt", "text/plain", parents=["docs"], blob=b"a", size=30 * 1024 * 1024)
+    fake.add("old", "old.txt", "text/plain", parents=["docs"], blob=b"old", trashed=True)
+
+    with open(os.environ["DB_OPTIONS"], "w") as f:
+        json.dump({"protected_folders": ["Home Assistant"], "hidden_folders": ["Private"],
+                   "max_read_chars": 1000}, f)
+    monkeypatch.setattr(drive.requests, "request", fake.request)
+    monkeypatch.setattr(oauth, "access_token", lambda: ACCESS)
+    drive._rules["time"] = 0.0
+    drive._parents.clear()
+    redact.register(ACCESS)
+    redact.register(REFRESH)
+    redact.register(SECRET)
+
+    srv = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    base = "http://127.0.0.1:%d" % srv.server_address[1]
+    yield fake, base
+    srv.shutdown()
+
+
+def http(base, method, path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(base + path, data=data, method=method,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req) as r:
+            raw = r.read().decode()
+            return r.status, (json.loads(raw) if raw.startswith("{") else raw)
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode()
+        return e.code, (json.loads(raw) if raw.startswith("{") else raw)
+
+
+def get(base, path, **q):
+    return http(base, "GET", path + ("?" + urllib.parse.urlencode(q) if q else ""))
+
+
+# ------------------------------------------------------------------ reading
+
+def test_list_root_hides_hidden_folder(env):
+    fake, base = env
+    code, data = get(base, "/api/list", folder="root")
+    assert code == 200
+    names = [i["name"] for i in data["items"]]
+    assert "Documents" in names and "Home Assistant" in names
+    assert "Private" not in names
+
+
+def test_hidden_folder_is_unreachable_everywhere(env):
+    fake, base = env
+    assert get(base, "/api/list", folder="priv")[0] == 404
+    assert get(base, "/api/read", id="privdoc")[0] == 404
+    assert get(base, "/api/info", id="privdoc")[0] == 404
+    code, data = get(base, "/api/search", q="secret")
+    assert code == 200 and data["items"] == []
+    code, data = get(base, "/api/search", q="hidden content", mode="content")
+    assert code == 200 and data["items"] == []
+
+
+def test_media_metadata_only(env):
+    fake, base = env
+    code, data = get(base, "/api/list", folder="docs")
+    photo = next(i for i in data["items"] if i["id"] == "photo")
+    video = next(i for i in data["items"] if i["id"] == "vid")
+    assert photo["type"] == "media" and video["type"] == "media"
+    assert "link" not in photo
+    text = json.dumps(data)
+    assert "thumbnail" not in text and "latitude" not in text and "SECRET-THUMB" not in text
+    for fid in ("photo", "vid"):
+        code, err = get(base, "/api/read", id=fid)
+        assert code == 403
+
+
+def test_media_content_never_downloaded(env):
+    fake, base = env
+    orig = fake.request
+
+    def spy(method, url, params=None, **kw):
+        if "photo" in url or "vid" in url:
+            assert (params or {}).get("alt") != "media", "media content was requested"
+            assert "/export" not in url
+        return orig(method, url, params=params, **kw)
+    drive.requests.request = spy
+    try:
+        for fid in ("photo", "vid"):
+            assert get(base, "/api/read", id=fid)[0] == 403
+            assert get(base, "/api/info", id=fid)[0] == 200
+    finally:
+        drive.requests.request = orig
+
+
+def test_read_types(env):
+    fake, base = env
+    assert get(base, "/api/read", id="txt")[1]["text"] == "shopping list: milk"
+    assert get(base, "/api/read", id="gdoc")[1]["text"] == "Google doc text"
+    assert get(base, "/api/read", id="word")[1]["text"] == "Hello from a Word file\nSecond line"
+    fake.add("badword", "broken.docx", drive.DOCX, parents=["docs"], blob=b"not a zip")
+    assert get(base, "/api/read", id="badword")[0] == 415
+    xl = get(base, "/api/read", id="xl")[1]["text"]
+    assert "Budget" in xl and "filament\t89" in xl
+    assert "Invoice number 4471" in get(base, "/api/read", id="pdf")[1]["text"]
+    assert get(base, "/api/read", id="big")[0] == 413
+    assert get(base, "/api/read", id="docs")[0] == 400
+
+
+def test_read_paging(env):
+    fake, base = env
+    fake.add("long", "long.txt", "text/plain", parents=["docs"], blob=b"x" * 2500)
+    d = get(base, "/api/read", id="long")[1]
+    assert len(d["text"]) == 1000 and d["next_offset"] == 1000 and d["total_chars"] == 2500
+    d = get(base, "/api/read", id="long", offset=2000)[1]
+    assert len(d["text"]) == 500 and d["next_offset"] is None
+    assert get(base, "/api/read", id="long", offset="abc")[0] == 400
+
+
+def test_search_escapes_quotes(env):
+    fake, base = env
+    fake.add("q", "Ilya's file.txt", "text/plain", parents=["docs"], blob=b"x")
+    code, data = get(base, "/api/search", q="Ilya's")
+    assert code == 200 and [i["id"] for i in data["items"]] == ["q"]
+
+
+def test_path_and_trashed(env):
+    fake, base = env
+    assert get(base, "/api/path", id="txt")[1]["path"] == "/Documents/notes.txt"
+    ids = [i["id"] for i in get(base, "/api/trashed")[1]["items"]]
+    assert ids == ["old"]
+
+
+def test_get_never_changes_anything(env):
+    fake, base = env
+    for path, q in [("/api/list", {"folder": "docs"}), ("/api/search", {"q": "a"}),
+                    ("/api/read", {"id": "txt"}), ("/api/info", {"id": "txt"}),
+                    ("/api/path", {"id": "txt"}), ("/api/trashed", {}), ("/api/status", {}),
+                    ("/api/trash", {"id": "txt"}), ("/api/move", {"id": "txt", "to": "sub"})]:
+        get(base, path, **q)
+    assert all(m == "GET" for m, _ in fake.calls)
+    assert fake.files["txt"]["trashed"] is False and fake.files["txt"]["parents"] == ["docs"]
+
+
+# ------------------------------------------------------------------ writing
+
+def test_writes_work_outside_protected(env):
+    fake, base = env
+    code, d = http(base, "POST", "/api/create_folder", {"name": "Sorted", "parent": "docs"})
+    assert code == 200 and d["type"] == "folder"
+    new_id = d["id"]
+    assert http(base, "POST", "/api/rename", {"id": "txt", "name": "groceries.txt"})[0] == 200
+    assert fake.files["txt"]["name"] == "groceries.txt"
+    assert http(base, "POST", "/api/move", {"id": "txt", "to": new_id})[0] == 200
+    assert fake.files["txt"]["parents"] == [new_id]
+    assert http(base, "POST", "/api/trash", {"id": "txt"})[0] == 200
+    assert fake.files["txt"]["trashed"] is True
+    assert http(base, "POST", "/api/restore", {"id": "txt"})[0] == 200
+    assert fake.files["txt"]["trashed"] is False
+
+
+def test_media_can_be_organized(env):
+    fake, base = env
+    assert http(base, "POST", "/api/move", {"id": "photo", "to": "sub"})[0] == 200
+
+
+def test_protected_folder_blocks_all_changes(env):
+    fake, base = env
+    assert http(base, "POST", "/api/trash", {"id": "bk1"})[0] == 403
+    assert http(base, "POST", "/api/rename", {"id": "bk1", "name": "x"})[0] == 403
+    assert http(base, "POST", "/api/move", {"id": "bk1", "to": "docs"})[0] == 403
+    assert http(base, "POST", "/api/trash", {"id": "ha"})[0] == 403
+    assert http(base, "POST", "/api/move", {"id": "txt", "to": "ha"})[0] == 403
+    assert http(base, "POST", "/api/create_folder", {"name": "x", "parent": "ha"})[0] == 403
+    assert fake.files["bk1"]["trashed"] is False and fake.files["bk1"]["parents"] == ["ha"]
+
+
+def test_hidden_folder_blocks_changes(env):
+    fake, base = env
+    assert http(base, "POST", "/api/trash", {"id": "privdoc"})[0] == 404
+    assert http(base, "POST", "/api/move", {"id": "txt", "to": "priv"})[0] == 404
+
+
+def test_root_and_self_moves_refused(env):
+    fake, base = env
+    assert http(base, "POST", "/api/trash", {"id": "root"})[0] == 403
+    assert http(base, "POST", "/api/move", {"id": "docs", "to": "sub"})[0] == 400
+
+
+def test_no_permanent_delete_or_other_methods(env):
+    fake, base = env
+    for method in ("DELETE", "PUT", "PATCH"):
+        assert http(base, method, "/api/trash", {"id": "txt"})[0] == 405
+    assert http(base, "POST", "/api/delete", {"id": "txt"})[0] == 404
+    assert http(base, "POST", "/api/empty_trash", {})[0] == 404
+    assert http(base, "POST", "/api/share", {"id": "txt"})[0] == 404
+    assert "txt" in fake.files
+
+
+def test_bad_input(env):
+    fake, base = env
+    assert http(base, "POST", "/api/rename", {"id": "txt", "name": ""})[0] == 400
+    assert http(base, "POST", "/api/rename", {"id": "txt", "name": "a\nb"})[0] == 400
+    assert http(base, "POST", "/api/trash", {})[0] == 400
+    assert http(base, "POST", "/api/move", {"id": "txt", "to": "notes-not-folder"})[0] == 404
+    assert http(base, "POST", "/api/move", {"id": "txt", "to": "gdoc"})[0] == 400
+
+
+# ------------------------------------------------------------------ secrets and access
+
+def test_only_ingress_address_may_connect(env, monkeypatch):
+    fake, base = env
+    monkeypatch.setattr(server, "ALLOWED_CLIENTS", {"172.30.32.2"})
+    assert get(base, "/api/list")[0] == 403
+    assert http(base, "POST", "/api/trash", {"id": "txt"})[0] == 403
+    assert fake.files["txt"]["trashed"] is False
+
+
+def test_redaction_patterns_and_known_values():
+    s = 'x ya29.abc.DEF-ghi 1//0gABCDEF-xyz GOCSPX-abcDEF 4/0AeanS0abcdefghijkl "refresh_token": "zzz"'
+    out = redact.text(s)
+    for bad in ("ya29.abc", "1//0gAB", "GOCSPX-abc", "4/0Aean", "zzz"):
+        assert bad not in out
+    redact.register("my-very-secret-value")
+    assert "my-very-secret-value" not in redact.text("value=my-very-secret-value")
+
+
+def test_document_text_with_secret_is_masked(env):
+    fake, base = env
+    fake.add("leak", "leak.txt", "text/plain", parents=["docs"],
+             blob=("token " + REFRESH + " and " + SECRET).encode())
+    code, d = get(base, "/api/read", id="leak")
+    assert REFRESH not in d["text"] and SECRET not in d["text"]
+
+
+def test_setup_never_returns_secrets(env, monkeypatch):
+    fake, base = env
+    client = {"installed": {"client_id": "123.apps.googleusercontent.com", "client_secret": SECRET}}
+    code, d = http(base, "POST", "/setup/client", {"json": json.dumps(client)})
+    assert code == 200 and d == {"ok": True}
+    stored = json.load(open(oauth.CLIENT_FILE))
+    assert stored["client_secret"] == SECRET
+    assert oct(os.stat(oauth.CLIENT_FILE).st_mode)[-3:] == "600"
+    code, d = get(base, "/setup/state")
+    assert SECRET not in json.dumps(d)
+    code, d = http(base, "POST", "/setup/start", {})
+    url = d["url"]
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+    assert q["code_challenge_method"] == ["S256"] and q["redirect_uri"] == [oauth.REDIRECT_URI]
+    assert q["scope"] == [oauth.SCOPE] and q["access_type"] == ["offline"]
+    assert SECRET not in url
+
+    def token_post(u, data=None, timeout=None):
+        assert data["client_secret"] == SECRET and data["code_verifier"]
+        return Resp(200, {"access_token": ACCESS, "refresh_token": REFRESH,
+                          "expires_in": 3600, "scope": oauth.SCOPE})
+    monkeypatch.setattr(oauth.requests, "post", token_post)
+    back = oauth.REDIRECT_URI + "?state=%s&code=4/0AFAKECODE1234567890&scope=x" % q["state"][0]
+    code, d = http(base, "POST", "/setup/finish", {"url": back})
+    assert code == 200 and d == {"ok": True}
+    assert json.load(open(oauth.TOKEN_FILE))["refresh_token"] == REFRESH
+    # the same link cannot be used twice
+    assert http(base, "POST", "/setup/finish", {"url": back})[0] == 401
+
+
+def test_finish_rejects_wrong_state(env):
+    fake, base = env
+    client = {"installed": {"client_id": "123.apps.googleusercontent.com", "client_secret": SECRET}}
+    http(base, "POST", "/setup/client", {"json": json.dumps(client)})
+    http(base, "POST", "/setup/start", {})
+    code, d = http(base, "POST", "/setup/finish",
+                   {"url": oauth.REDIRECT_URI + "?state=forged&code=4/0AFAKECODE1234567890"})
+    assert code == 401
+
+
+def test_web_client_rejected(env):
+    fake, base = env
+    code, d = http(base, "POST", "/setup/client",
+                   {"json": json.dumps({"web": {"client_id": "a", "client_secret": "b"}})})
+    assert code == 401 and "Desktop" in d["error"]
+
+
+def test_ui_served(env):
+    fake, base = env
+    code, html = get(base, "/")
+    assert code == 200 and "Drive Bridge" in html
+
+
+def test_photo_metadata_fields_never_requested(env):
+    fake, base = env
+    seen = []
+    orig = fake.request
+
+    def spy(method, url, params=None, **kw):
+        seen.append((params or {}).get("fields", ""))
+        return orig(method, url, params=params, **kw)
+    drive.requests.request = spy
+    try:
+        get(base, "/api/list", folder="docs")
+        get(base, "/api/search", q="IMG")
+        get(base, "/api/info", id="photo")
+    finally:
+        drive.requests.request = orig
+    joined = " ".join(seen)
+    for bad in ("thumbnail", "imageMediaMetadata", "videoMediaMetadata", "webContentLink", "permissions"):
+        assert bad not in joined

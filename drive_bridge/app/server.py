@@ -1,0 +1,220 @@
+"""HTTP server for the Drive Bridge app, reached only through Home Assistant ingress.
+
+Design rule that the owner relies on:
+- GET requests only read. They never change anything in Google Drive.
+- Every change is a POST request. Home Assistant's MCP server blocks all POST
+  requests to apps while its read-only mode is on.
+- Other methods (PUT, DELETE, PATCH, HEAD, OPTIONS) are refused.
+Every response and every log line passes through redact.text().
+"""
+import json
+import os
+import sys
+import threading
+import traceback
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import requests
+
+import drive
+import oauth
+import redact
+
+PORT = int(os.environ.get("DB_PORT", "8099"))
+# Home Assistant's ingress proxy always connects from this address.
+ALLOWED_CLIENTS = set(os.environ.get("DB_ALLOWED_CLIENTS", "172.30.32.2").split(","))
+UI_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html")
+MAX_BODY = 256 * 1024
+
+
+def log(msg):
+    sys.stdout.write(redact.text(msg) + "\n")
+    sys.stdout.flush()
+
+
+def notify(title, message):
+    """Create a Home Assistant notification (used when Google access is lost)."""
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    if not token:
+        return
+    try:
+        requests.post("http://supervisor/core/api/services/persistent_notification/create",
+                      headers={"Authorization": "Bearer " + token},
+                      json={"title": title, "message": message,
+                            "notification_id": "drive_bridge_auth"}, timeout=10)
+    except requests.RequestException:
+        pass
+
+
+_notified = {"auth": False}
+
+
+def _auth_problem(e):
+    if not _notified["auth"]:
+        _notified["auth"] = True
+        notify("Drive Bridge needs to reconnect", str(e))
+
+
+READ_ROUTES = {
+    "/api/status", "/api/list", "/api/search", "/api/info", "/api/path",
+    "/api/read", "/api/trashed",
+}
+WRITE_ROUTES = {
+    "/api/create_folder", "/api/rename", "/api/move", "/api/trash", "/api/restore",
+}
+SETUP_ROUTES = {
+    "/setup/client", "/setup/start", "/setup/finish", "/setup/disconnect",
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "DriveBridge"
+    sys_version = ""
+
+    def log_message(self, fmt, *args):
+        log("%s %s" % (self.command, urllib.parse.urlparse(self.path).path))
+
+    # ------------------------------------------------------------ helpers
+
+    def _allowed(self):
+        if self.client_address[0] in ALLOWED_CLIENTS:
+            return True
+        self._send(403, {"error": "Only Home Assistant ingress may connect."})
+        return False
+
+    def _send(self, code, payload, content_type="application/json"):
+        if content_type == "application/json":
+            body = redact.text(json.dumps(payload, ensure_ascii=False)).encode("utf-8")
+            content_type += "; charset=utf-8"
+        else:
+            body = payload.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BODY:
+            raise drive.DriveError(413, "Request too large.")
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            data = json.loads(raw.decode("utf-8") or "{}")
+        except ValueError:
+            raise drive.DriveError(400, "The request body is not valid JSON.")
+        if not isinstance(data, dict):
+            raise drive.DriveError(400, "The request body must be a JSON object.")
+        return data
+
+    def _run(self, fn):
+        try:
+            self._send(200, fn())
+        except oauth.AuthError as e:
+            _auth_problem(e)
+            self._send(401, {"error": str(e)})
+        except drive.DriveError as e:
+            self._send(e.status, {"error": e.message})
+        except requests.RequestException:
+            self._send(502, {"error": "Could not reach Google. Try again later."})
+        except Exception:
+            log("Unexpected error:\n" + traceback.format_exc())
+            self._send(500, {"error": "Unexpected error. See the app log."})
+
+    # ------------------------------------------------------------ methods
+
+    def do_GET(self):
+        if not self._allowed():
+            return
+        url = urllib.parse.urlparse(self.path)
+        route = "/" + url.path.lstrip("/")
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+        if route in ("/", "/index.html"):
+            with open(UI_FILE, encoding="utf-8") as f:
+                self._send(200, f.read(), "text/html")
+            return
+        if route == "/setup/state":
+            self._run(lambda: {"client_saved": oauth.has_client(), "connected": oauth.connected()})
+            return
+        if route not in READ_ROUTES:
+            self._send(404, {"error": "Unknown address."})
+            return
+        handlers = {
+            "/api/status": lambda: dict(drive.status(), connected=True),
+            "/api/list": lambda: drive.list_folder(q.get("folder", "root"), q.get("page")),
+            "/api/search": lambda: drive.search(q.get("q", ""), q.get("mode", "name"), q.get("page")),
+            "/api/info": lambda: drive.info(self._need(q, "id")),
+            "/api/path": lambda: drive.path(self._need(q, "id")),
+            "/api/read": lambda: drive.read(self._need(q, "id"), q.get("offset", 0)),
+            "/api/trashed": lambda: drive.trashed(q.get("page")),
+        }
+        self._run(handlers[route])
+
+    @staticmethod
+    def _need(data, key):
+        value = data.get(key)
+        if not value or not isinstance(value, str):
+            raise drive.DriveError(400, "Missing '%s'." % key)
+        return value
+
+    def do_POST(self):
+        if not self._allowed():
+            return
+        route = "/" + urllib.parse.urlparse(self.path).path.lstrip("/")
+        if route not in WRITE_ROUTES and route not in SETUP_ROUTES:
+            self._send(404, {"error": "Unknown address."})
+            return
+
+        def run():
+            b = self._body()
+            if route == "/setup/client":
+                oauth.save_client(self._need(b, "json"))
+                log("Setup: Google client saved.")
+                return {"ok": True}
+            if route == "/setup/start":
+                return {"url": oauth.start()}
+            if route == "/setup/finish":
+                oauth.finish(self._need(b, "url"))
+                _notified["auth"] = False
+                log("Setup: connected to Google.")
+                return {"ok": True}
+            if route == "/setup/disconnect":
+                oauth.disconnect()
+                log("Setup: disconnected from Google.")
+                return {"ok": True}
+            if route == "/api/create_folder":
+                r = drive.create_folder(self._need(b, "name"), b.get("parent", "root"))
+            elif route == "/api/rename":
+                r = drive.rename(self._need(b, "id"), self._need(b, "name"))
+            elif route == "/api/move":
+                r = drive.move(self._need(b, "id"), self._need(b, "to"))
+            elif route == "/api/trash":
+                r = drive.trash(self._need(b, "id"))
+            else:
+                r = drive.restore(self._need(b, "id"))
+            log("CHANGE %s: %s" % (route.rsplit("/", 1)[1], json.dumps(
+                {k: r.get(k) for k in ("id", "name", "trashed", "parents")}, ensure_ascii=False)))
+            return r
+
+        self._run(run)
+
+    def _refuse(self):
+        if not self._allowed():
+            return
+        self._send(405, {"error": "Method not allowed."})
+
+    do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _refuse
+
+
+def main():
+    oauth.load_client()   # registers known secrets for masking
+    oauth.load_token()
+    log("Drive Bridge listening on port %d (ingress only)." % PORT)
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
