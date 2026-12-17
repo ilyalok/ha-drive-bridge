@@ -4,6 +4,8 @@ Design rule that the owner relies on:
 - GET requests only read. They never change anything in Google Drive.
 - Every change is a POST request. Home Assistant's MCP server blocks all POST
   requests to apps while its read-only mode is on.
+- Moving something to the trash is only a request. It happens after the owner
+  approves it on the app page with a PIN that only the owner knows.
 - Other methods (PUT, DELETE, PATCH, HEAD, OPTIONS) are refused.
 Every response and every log line passes through redact.text().
 """
@@ -17,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
 
+import approvals
 import drive
 import oauth
 import redact
@@ -33,7 +36,7 @@ def log(msg):
     sys.stdout.flush()
 
 
-def notify(title, message):
+def notify(title, message, notification_id="drive_bridge_auth"):
     """Create a Home Assistant notification (used when Google access is lost)."""
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:
@@ -42,7 +45,7 @@ def notify(title, message):
         requests.post("http://supervisor/core/api/services/persistent_notification/create",
                       headers={"Authorization": "Bearer " + token},
                       json={"title": title, "message": message,
-                            "notification_id": "drive_bridge_auth"}, timeout=10)
+                            "notification_id": notification_id}, timeout=10)
     except requests.RequestException:
         pass
 
@@ -58,14 +61,24 @@ def _auth_problem(e):
 
 READ_ROUTES = {
     "/api/status", "/api/list", "/api/search", "/api/info", "/api/path",
-    "/api/read", "/api/trashed",
+    "/api/read", "/api/trashed", "/api/pending",
 }
 WRITE_ROUTES = {
     "/api/create_folder", "/api/rename", "/api/move", "/api/trash", "/api/restore",
 }
 SETUP_ROUTES = {
     "/setup/client", "/setup/start", "/setup/finish", "/setup/disconnect",
+    "/setup/pin", "/setup/approve", "/setup/reject",
 }
+
+
+def _human_size(n):
+    if n is None:
+        return "folder or Google file"
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return ("%d %s" % (n, unit)) if unit == "bytes" else ("%.1f %s" % (n, unit))
+        n /= 1024.0
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -118,6 +131,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(401, {"error": str(e)})
         except drive.DriveError as e:
             self._send(e.status, {"error": e.message})
+        except approvals.ApprovalError as e:
+            self._send(e.status, {"error": e.message})
         except requests.RequestException:
             self._send(502, {"error": "Could not reach Google. Try again later."})
         except Exception:
@@ -137,7 +152,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, f.read(), "text/html")
             return
         if route == "/setup/state":
-            self._run(lambda: {"client_saved": oauth.has_client(), "connected": oauth.connected()})
+            self._run(lambda: {"client_saved": oauth.has_client(), "connected": oauth.connected(),
+                               "pin_set": approvals.has_pin(),
+                               "pending": approvals.pending()})
             return
         if route not in READ_ROUTES:
             self._send(404, {"error": "Unknown address."})
@@ -150,6 +167,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/path": lambda: drive.path(self._need(q, "id")),
             "/api/read": lambda: drive.read(self._need(q, "id"), q.get("offset", 0)),
             "/api/trashed": lambda: drive.trashed(q.get("page")),
+            "/api/pending": lambda: {"pending": approvals.pending()},
         }
         self._run(handlers[route])
 
@@ -185,14 +203,42 @@ class Handler(BaseHTTPRequestHandler):
                 oauth.disconnect()
                 log("Setup: disconnected from Google.")
                 return {"ok": True}
+            if route == "/setup/pin":
+                approvals.set_pin(b.get("new_pin"), b.get("current_pin"))
+                log("Setup: approval PIN set.")
+                return {"ok": True}
+            if route == "/setup/approve":
+                req = approvals.take(self._need(b, "request_id"), b.get("pin"))
+                r = drive.trash(req["file_id"])
+                log("CHANGE trash (approved by owner): %s" % json.dumps(
+                    {"id": r.get("id"), "name": r.get("name"), "path": req.get("path")}, ensure_ascii=False))
+                return {"ok": True, "trashed": r}
+            if route == "/setup/reject":
+                approvals.reject(self._need(b, "request_id"))
+                log("Deletion request rejected by owner.")
+                return {"ok": True}
+            if route == "/api/trash":
+                item = drive.describe_for_trash(self._need(b, "id"))
+                if not approvals.has_pin():
+                    raise drive.DriveError(403, "Deletions are disabled until the owner sets an approval PIN on the app page.")
+                req = approvals.request(item)
+                notify("Drive Bridge: deletion waiting for your approval",
+                       "**Deletion requested:** %s\n\nPath: %s\nSize: %s\n\n"
+                       "If approved, it moves to the Google Drive trash (recoverable for 30 days). "
+                       "Open **Drive Bridge** from the sidebar to approve with your PIN or to reject. "
+                       "The request expires in 24 hours." % (item["name"], item["path"], _human_size(item["size"])),
+                       "drive_bridge_approval_" + req["request_id"])
+                log("Deletion requested, waiting for owner approval: %s" % json.dumps(
+                    {"id": item["file_id"], "name": item["name"], "path": item["path"]}, ensure_ascii=False))
+                return {"pending_approval": True, "request_id": req["request_id"],
+                        "message": "Nothing was deleted. The owner must approve this on the Drive Bridge page with the PIN.",
+                        "item": item}
             if route == "/api/create_folder":
                 r = drive.create_folder(self._need(b, "name"), b.get("parent", "root"))
             elif route == "/api/rename":
                 r = drive.rename(self._need(b, "id"), self._need(b, "name"))
             elif route == "/api/move":
                 r = drive.move(self._need(b, "id"), self._need(b, "to"))
-            elif route == "/api/trash":
-                r = drive.trash(self._need(b, "id"))
             else:
                 r = drive.restore(self._need(b, "id"))
             log("CHANGE %s: %s" % (route.rsplit("/", 1)[1], json.dumps(

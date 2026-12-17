@@ -15,11 +15,16 @@
   button.secondary { background: #6b7280; }
   a.btn { display: inline-block; background: #047857; color: #fff; border-radius: 6px; padding: 9px 16px; text-decoration: none; margin-top: 8px; }
   .msg { margin-top: 8px; white-space: pre-wrap; } .muted { color: #6b7280; font-size: 14px; }
+  .warn { border: 2px solid #b91c1c; background: #fef2f2; }
+  .req { border-top: 1px solid #fecaca; padding-top: 10px; margin-top: 10px; }
+  button.danger { background: #b91c1c; }
 </style>
 </head>
 <body>
 <h1>Drive Bridge</h1>
 <div class="card" id="state">Checking…</div>
+
+<div id="pendingBox"></div>
 
 <h2>Step 1 – Google client file</h2>
 <div class="card">
@@ -51,6 +56,17 @@
   <div class="msg" id="m3"></div>
 </div>
 
+<h2>Step 4 – Approval PIN for deletions</h2>
+<div class="card">
+  <p class="muted">Nothing is ever moved to the trash without your approval. A deletion request waits here until you
+  approve it with this PIN (6 to 12 digits). <b>Never send this PIN to anyone, including your AI assistant.</b>
+  If you forget it, the only way to reset it is to reinstall the app and sign in to Google again.</p>
+  <input id="curpin" type="password" inputmode="numeric" placeholder="Current PIN (only when changing it)">
+  <input id="newpin" type="password" inputmode="numeric" placeholder="New PIN" style="margin-top:8px">
+  <button onclick="setPin()">Save PIN</button>
+  <div class="msg" id="m5"></div>
+</div>
+
 <h2>Disconnect</h2>
 <div class="card">
   <p class="muted">Removes Google access from this app and revokes it at Google.</p>
@@ -72,6 +88,7 @@ async function refresh() {
   const el = document.getElementById("state");
   try {
     const s = await call("setup/state");
+    renderPending(s.pending || []);
     if (!s.connected) { el.innerHTML = '<span class="bad">Not connected.</span> ' + (s.client_saved ? "Client file saved – continue with step 2." : "Start with step 1."); return; }
     const st = await call("api/status");
     let html = '<span class="ok">Connected</span> to ' + (st.account || "Google Drive") + ".";
@@ -86,8 +103,44 @@ async function refresh() {
         'Nothing to do: if it is created later (for example when Home Assistant\'s own Google Drive backup is turned on), ' +
         'it will be protected and no-read automatically, and you will get a notification in Home Assistant.</div>';
     });
+    if (!s.pin_set) {
+      html += '<div class="bad" style="margin-top:8px">No approval PIN is set yet, so deletions are disabled. Set one in step 4.</div>';
+    }
     el.innerHTML = html;
   } catch (e) { el.innerHTML = '<span class="bad">' + e.message + '</span>'; }
+}
+function esc(t) { const d = document.createElement("div"); d.textContent = t == null ? "" : String(t); return d.innerHTML; }
+function size(n) { if (n == null) return "folder or Google file"; const u = ["bytes","KB","MB","GB"]; let i = 0; while (n >= 1024 && i < 3) { n /= 1024; i++; } return (i ? n.toFixed(1) : n) + " " + u[i]; }
+function renderPending(items) {
+  const box = document.getElementById("pendingBox");
+  if (!items.length) { box.innerHTML = ""; return; }
+  let h = '<h2>⚠️ Deletions waiting for your approval</h2><div class="card warn">' +
+    '<p><b>Approving moves the item to the Google Drive trash.</b> It can be restored from the trash for 30 days; after that Google deletes it permanently.</p>';
+  items.forEach(r => {
+    h += '<div class="req"><b>' + esc(r.name) + '</b><br><span class="muted">Path: ' + esc(r.path) + ' · Type: ' + esc(r.type) +
+      ' · Size: ' + esc(size(r.size)) + ' · Requested: ' + new Date(r.requested * 1000).toLocaleString() + '</span><br>' +
+      '<input type="password" inputmode="numeric" id="pin_' + r.request_id + '" placeholder="Your approval PIN" style="margin-top:8px">' +
+      '<button class="danger" onclick="approve(\'' + r.request_id + '\')">Approve deletion</button> ' +
+      '<button class="secondary" onclick="reject(\'' + r.request_id + '\')">Reject</button>' +
+      '<div class="msg" id="pm_' + r.request_id + '"></div></div>';
+  });
+  box.innerHTML = h + '</div>';
+}
+async function approve(id) {
+  const pin = document.getElementById("pin_" + id).value;
+  try { await call("setup/approve", { request_id: id, pin: pin }); refresh(); }
+  catch (e) { show("pm_" + id, e.message, false); }
+}
+async function reject(id) {
+  try { await call("setup/reject", { request_id: id }); refresh(); }
+  catch (e) { show("pm_" + id, e.message, false); }
+}
+async function setPin() {
+  try {
+    await call("setup/pin", { new_pin: document.getElementById("newpin").value, current_pin: document.getElementById("curpin").value || null });
+    document.getElementById("newpin").value = ""; document.getElementById("curpin").value = "";
+    show("m5", "PIN saved.", true); refresh();
+  } catch (e) { show("m5", e.message, false); }
 }
 async function saveClient() {
   try { await call("setup/client", { json: document.getElementById("client").value }); document.getElementById("client").value = ""; show("m1", "Saved.", true); refresh(); }

@@ -13,9 +13,10 @@ share or transfer any data.
 - Reads the text of documents (Docs, Sheets, PDF) on request.
 - For images and videos it returns only file names, dates and sizes – never the content.
 - When write mode is allowed in Home Assistant, it can move, rename and organize
-  files. Deleting only moves a file to the Drive trash; it never deletes permanently.
+  files. Deleting only moves a file to the Drive trash, and only after the owner
+  approves it with a PIN; it never deletes permanently.
 
-## Security – two independent layers
+## Security – independent layers
 
 Access is limited to **reading** files and **organizing / deleting** them
 (deleting always means moving to the Drive trash, which can be undone).
@@ -28,6 +29,9 @@ No change is ever made without passing both layers:
    read-only mode by default. In that mode every write request to this app is
    blocked by Home Assistant itself, regardless of any approval. Changes are
    possible only while the owner turns read-only mode off himself.
+3. **PIN approval for every deletion.** A deletion is only a request. Nothing moves to
+   the trash until the owner approves it on the app page in Home Assistant with an
+   approval PIN that only he knows (stored only as a hash).
 
 ## Where data goes
 

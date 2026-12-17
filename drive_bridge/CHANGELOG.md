@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0
+- Deletions need the owner's approval: a trash request only waits on the app page until the owner approves it with an approval PIN (6-12 digits, stored only as a hash). Rejecting needs no PIN. Requests expire after 24 hours. 5 wrong PINs lock approvals for an hour.
+- Home Assistant shows a notification for each deletion request.
+- New read endpoint `api/pending`.
+
 ## 0.1.4
 - The default backup folder names ("Home Assistant", "Home Assistant Backups") are no longer a warning when they do not exist yet. They are protected automatically as soon as they appear, and Home Assistant shows a notification when that happens.
 - The red warning is kept only for folder names you added yourself that are not found.

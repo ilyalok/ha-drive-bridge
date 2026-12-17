@@ -23,6 +23,7 @@ import drive          # noqa: E402
 import oauth          # noqa: E402
 import redact         # noqa: E402
 import server         # noqa: E402
+import approvals      # noqa: E402
 from fake_drive import FakeDrive, FOLDER, Resp   # noqa: E402
 
 ACCESS = "ya29.FAKE-ACCESS-TOKEN-abcdef123456"
@@ -90,6 +91,13 @@ def env(monkeypatch):
                    "no_read_folders": ["Home Assistant", "Vault"], "max_read_chars": 1000}, f)
     monkeypatch.setattr(drive.requests, "request", fake.request)
     monkeypatch.setattr(oauth, "access_token", lambda: ACCESS)
+    for f in (approvals.PIN_FILE, approvals.PENDING_FILE):
+        if os.path.exists(f):
+            os.remove(f)
+    approvals._failures.update(count=0, locked_until=0.0)
+    notes = []
+    monkeypatch.setattr(server, "notify", lambda title, msg, nid="x": notes.append((title, msg)))
+    fake.notes = notes
     drive._rules["time"] = 0.0
     drive._parents.clear()
     redact.register(ACCESS)
@@ -235,7 +243,11 @@ def test_writes_work_outside_protected(env):
     assert fake.files["txt"]["name"] == "groceries.txt"
     assert http(base, "POST", "/api/move", {"id": "txt", "to": new_id})[0] == 200
     assert fake.files["txt"]["parents"] == [new_id]
-    assert http(base, "POST", "/api/trash", {"id": "txt"})[0] == 200
+    approvals.set_pin("123456")
+    code, d = http(base, "POST", "/api/trash", {"id": "txt"})
+    assert code == 200 and d["pending_approval"] is True
+    assert fake.files["txt"]["trashed"] is False
+    assert http(base, "POST", "/setup/approve", {"request_id": d["request_id"], "pin": "123456"})[0] == 200
     assert fake.files["txt"]["trashed"] is True
     assert http(base, "POST", "/api/restore", {"id": "txt"})[0] == 200
     assert fake.files["txt"]["trashed"] is False
@@ -506,3 +518,89 @@ def test_missing_backup_folder_waits_quietly_and_notifies_when_it_appears(env, m
     drive._rules["time"] = 0.0                 # no second notification
     get(base, "/api/status")
     assert calls == ["Home Assistant"]
+
+
+
+# ------------------------------------------------------------------ deletion approval
+
+def test_trash_disabled_until_pin_set(env):
+    fake, base = env
+    code, d = http(base, "POST", "/api/trash", {"id": "txt"})
+    assert code == 403 and "PIN" in d["error"]
+    assert fake.files["txt"]["trashed"] is False and approvals.pending() == []
+
+
+def test_trash_is_only_a_request_until_owner_approves(env):
+    fake, base = env
+    approvals.set_pin("246810")
+    code, d = http(base, "POST", "/api/trash", {"id": "txt"})
+    assert code == 200 and d["pending_approval"] is True and "Nothing was deleted" in d["message"]
+    assert fake.files["txt"]["trashed"] is False
+    assert d["item"]["path"] == "/Documents/notes.txt"
+    title, msg = fake.notes[-1]
+    assert "approval" in title and "notes.txt" in msg and "30 days" in msg
+    assert [p["file_id"] for p in get(base, "/api/pending")[1]["pending"]] == ["txt"]
+    rid = d["request_id"]
+    code, e = http(base, "POST", "/setup/approve", {"request_id": rid, "pin": "000000"})
+    assert code == 403 and fake.files["txt"]["trashed"] is False
+    code, e = http(base, "POST", "/setup/approve", {"request_id": rid})
+    assert code == 403 and fake.files["txt"]["trashed"] is False
+    assert http(base, "POST", "/setup/approve", {"request_id": rid, "pin": "246810"})[0] == 200
+    assert fake.files["txt"]["trashed"] is True
+    assert approvals.pending() == []
+    # the same approval cannot be replayed
+    assert http(base, "POST", "/setup/approve", {"request_id": rid, "pin": "246810"})[0] == 404
+
+
+def test_reject_needs_no_pin_and_deletes_nothing(env):
+    fake, base = env
+    approvals.set_pin("246810")
+    rid = http(base, "POST", "/api/trash", {"id": "txt"})[1]["request_id"]
+    assert http(base, "POST", "/setup/reject", {"request_id": rid})[0] == 200
+    assert approvals.pending() == [] and fake.files["txt"]["trashed"] is False
+
+
+def test_protected_items_never_become_requests(env):
+    fake, base = env
+    approvals.set_pin("246810")
+    assert http(base, "POST", "/api/trash", {"id": "bk1"})[0] == 403
+    assert http(base, "POST", "/api/trash", {"id": "privdoc"})[0] == 404
+    assert approvals.pending() == []
+
+
+def test_pin_rules(env):
+    fake, base = env
+    assert http(base, "POST", "/setup/pin", {"new_pin": "12"})[0] == 400
+    assert http(base, "POST", "/setup/pin", {"new_pin": "abcdef"})[0] == 400
+    assert http(base, "POST", "/setup/pin", {"new_pin": "135790"})[0] == 200
+    # changing it needs the current PIN
+    assert http(base, "POST", "/setup/pin", {"new_pin": "999999"})[0] == 403
+    assert http(base, "POST", "/setup/pin", {"new_pin": "999999", "current_pin": "111111"})[0] == 403
+    assert http(base, "POST", "/setup/pin", {"new_pin": "999999", "current_pin": "135790"})[0] == 200
+    raw = open(approvals.PIN_FILE).read()
+    assert "999999" not in raw and "135790" not in raw              # stored only as a hash
+    assert oct(os.stat(approvals.PIN_FILE).st_mode)[-3:] == "600"
+    state = get(base, "/setup/state")[1]
+    assert state["pin_set"] is True and "999999" not in json.dumps(state)
+
+
+def test_wrong_pins_lock_approvals(env):
+    fake, base = env
+    approvals.set_pin("246810")
+    rid = http(base, "POST", "/api/trash", {"id": "txt"})[1]["request_id"]
+    codes = [http(base, "POST", "/setup/approve", {"request_id": rid, "pin": "11111%d" % i})[0] for i in range(5)]
+    assert codes == [403, 403, 403, 403, 429]
+    # even the right PIN is refused while locked
+    assert http(base, "POST", "/setup/approve", {"request_id": rid, "pin": "246810"})[0] == 429
+    assert fake.files["txt"]["trashed"] is False
+
+
+def test_requests_expire(env, monkeypatch):
+    fake, base = env
+    approvals.set_pin("246810")
+    rid = http(base, "POST", "/api/trash", {"id": "txt"})[1]["request_id"]
+    real = approvals.time.time
+    monkeypatch.setattr(approvals.time, "time", lambda: real() + 25 * 3600)
+    assert approvals.pending() == []
+    assert http(base, "POST", "/setup/approve", {"request_id": rid, "pin": "246810"})[0] == 404
+    assert fake.files["txt"]["trashed"] is False

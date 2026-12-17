@@ -9,6 +9,12 @@ A private bridge between Home Assistant and the owner's Google Drive.
   change while its read-only mode is on.
 - **No permanent delete.** "Delete" moves an item to the Drive trash.
   There is no endpoint for permanent delete, emptying the trash, sharing or permissions.
+- **Every deletion needs the owner's approval.** `api/trash` only creates a request and
+  Home Assistant shows a notification. Nothing moves to the trash until the owner approves
+  the request on the app page with the approval PIN. The PIN is stored only as a salted
+  hash, is never returned, and 5 wrong PINs lock approvals for an hour. Requests expire
+  after 24 hours. Rejecting needs no PIN. A forgotten PIN can only be reset by
+  reinstalling the app (which also removes the Google connection).
 - **Images, videos and audio:** only name, type, dates and size are returned.
   Their content, thumbnails, links and photo metadata (such as GPS) are never requested.
 - **Protected folders** (option): nothing inside them, or moved into them, can be changed.
@@ -47,7 +53,8 @@ A private bridge between Home Assistant and the owner's Google Drive.
    address bar, paste it into step 3 of the app page and press Connect (within 15 minutes).
    The code works only once and only together with this app's secret check, but do not
    share the address.
-5. Check the status line at the top of the app page. If it shows a warning that folder
+5. Set the approval PIN (step 4 on the app page). Until it is set, deletions are disabled.
+6. Check the status line at the top of the app page. If it shows a warning that folder
    names were not found, fix them in the Configuration tab and restart the app.
 
 Folder names are matched against folders at the top level of My Drive (not case
@@ -79,6 +86,7 @@ Read (GET):
 | `api/path` | `id` | full folder path |
 | `api/read` | `id`, `offset` | text of Docs, Sheets, Slides, PDF, Word, Excel and text files |
 | `api/trashed` | `page` | items in the trash |
+| `api/pending` | – | deletion requests waiting for the owner's approval |
 
 Change (POST, JSON body):
 
@@ -87,7 +95,7 @@ Change (POST, JSON body):
 | `api/create_folder` | `name`, `parent` |
 | `api/rename` | `id`, `name` |
 | `api/move` | `id`, `to` |
-| `api/trash` | `id` |
+| `api/trash` | `id` – creates a deletion request; nothing is deleted until the owner approves it with the PIN on the app page |
 | `api/restore` | `id` |
 
 Every change is written to the app log.

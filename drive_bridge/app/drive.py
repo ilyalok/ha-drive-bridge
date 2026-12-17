@@ -8,7 +8,8 @@ Rules enforced here (not by the caller):
 - No-read folders: names, dates and sizes are visible, but the content of files
   inside them is never read, and they are left out of searches by content.
 - There is no permanent delete, no sharing and no permission change anywhere in
-  this module. "Delete" only moves an item to the Drive trash.
+  this module. "Delete" only moves an item to the Drive trash, and only after the
+  owner approved the request with the approval PIN (see approvals.py).
 """
 import io
 import json
@@ -510,7 +511,19 @@ def move(fid, to):
     return _clean(f)
 
 
+def describe_for_trash(fid):
+    """Check that the item may be trashed and describe it for the owner's approval."""
+    _check_changeable(fid)
+    f = _get("/files/" + fid, {"fields": FILE_FIELDS})
+    if f.get("trashed"):
+        raise DriveError(400, "This item is already in the trash.")
+    out = _clean(f)
+    return {"file_id": fid, "name": out["name"], "type": out["type"],
+            "size": out.get("size"), "path": path(fid)["path"]}
+
+
 def trash(fid):
+    """Move to the Drive trash. Only called after the owner approved with the PIN."""
     _check_changeable(fid)
     f = _request("PATCH", "/files/" + fid, {"fields": FILE_FIELDS}, {"trashed": True}).json()
     return _clean(f)
