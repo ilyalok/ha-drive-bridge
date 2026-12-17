@@ -604,3 +604,14 @@ def test_requests_expire(env, monkeypatch):
     assert approvals.pending() == []
     assert http(base, "POST", "/setup/approve", {"request_id": rid, "pin": "246810"})[0] == 404
     assert fake.files["txt"]["trashed"] is False
+
+
+def test_pin_length_4_to_12(tmp_path, monkeypatch):
+    monkeypatch.setattr(approvals, "PIN_FILE", str(tmp_path / "pin.json"))
+    for bad in ("123", "1234567890123", "12a4"):
+        try:
+            approvals.set_pin(bad)
+            assert False, bad
+        except approvals.ApprovalError as e:
+            assert e.status == 400
+    approvals.set_pin("1234")

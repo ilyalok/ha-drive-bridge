@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.1
+- The approval PIN can now be 4 to 12 digits (was 6 to 12).
+
 ## 0.2.0
 - Deletions need the owner's approval: a trash request only waits on the app page until the owner approves it with an approval PIN (6-12 digits, stored only as a hash). Rejecting needs no PIN. Requests expire after 24 hours. 5 wrong PINs lock approvals for an hour.
 - Home Assistant shows a notification for each deletion request.

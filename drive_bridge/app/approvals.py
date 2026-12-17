@@ -47,8 +47,8 @@ def has_pin():
 
 
 def _valid_pin(pin):
-    if not isinstance(pin, str) or not pin.isdigit() or not 6 <= len(pin) <= 12:
-        raise ApprovalError(400, "The PIN must be 6 to 12 digits.")
+    if not isinstance(pin, str) or not pin.isdigit() or not 4 <= len(pin) <= 12:
+        raise ApprovalError(400, "The PIN must be 4 to 12 digits.")
 
 
 def set_pin(new_pin, current_pin=None):
