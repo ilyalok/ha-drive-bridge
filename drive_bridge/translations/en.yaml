@@ -4,6 +4,13 @@ configuration:
     description: >-
       Top-level Drive folders (by name or ID) in which nothing may be changed:
       no move, rename, new folder or trash, inside them or into them.
+  no_read_folders:
+    name: No-read folders
+    description: >-
+      Top-level Drive folders (by name or ID) whose files may be listed (name,
+      date, size) but never opened or read, and which are left out of searches
+      by content. Use it for folders that hold backups, passwords or other
+      sensitive files. Default: the Home Assistant backup folder.
   hidden_folders:
     name: Hidden folders
     description: >-

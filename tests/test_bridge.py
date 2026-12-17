@@ -69,6 +69,9 @@ def env(monkeypatch):
     fake.add("bk1", "backup_2026.tar", "application/x-tar", parents=["ha"], blob=b"x")
     fake.add("priv", "Private", FOLDER)
     fake.add("privdoc", "secret plans.txt", "text/plain", parents=["priv"], blob=b"hidden content")
+    fake.add("vault", "Vault", FOLDER)
+    fake.add("pw", "passwords.txt", "text/plain", parents=["vault"], blob=b"router password hunter2")
+    fake.add("hacopy", "secrets.yaml", "text/plain", parents=["ha"], blob=b"api_key: hunter2")
     fake.add("docs", "Documents", FOLDER)
     fake.add("sub", "Archive", FOLDER, parents=["docs"])
     fake.add("txt", "notes.txt", "text/plain", parents=["docs"], blob=b"shopping list: milk")
@@ -84,7 +87,7 @@ def env(monkeypatch):
 
     with open(os.environ["DB_OPTIONS"], "w") as f:
         json.dump({"protected_folders": ["Home Assistant"], "hidden_folders": ["Private"],
-                   "max_read_chars": 1000}, f)
+                   "no_read_folders": ["Home Assistant", "Vault"], "max_read_chars": 1000}, f)
     monkeypatch.setattr(drive.requests, "request", fake.request)
     monkeypatch.setattr(oauth, "access_token", lambda: ACCESS)
     drive._rules["time"] = 0.0
@@ -135,7 +138,7 @@ def test_hidden_folder_is_unreachable_everywhere(env):
     assert get(base, "/api/read", id="privdoc")[0] == 404
     assert get(base, "/api/info", id="privdoc")[0] == 404
     code, data = get(base, "/api/search", q="secret")
-    assert code == 200 and data["items"] == []
+    assert code == 200 and "privdoc" not in [i["id"] for i in data["items"]]
     code, data = get(base, "/api/search", q="hidden content", mode="content")
     assert code == 200 and data["items"] == []
 
@@ -383,3 +386,47 @@ def test_photo_metadata_fields_never_requested(env):
     joined = " ".join(seen)
     for bad in ("thumbnail", "imageMediaMetadata", "videoMediaMetadata", "webContentLink", "permissions"):
         assert bad not in joined
+
+
+def test_no_read_folders(env):
+    fake, base = env
+    # names, dates and sizes are visible
+    names = [i["name"] for i in get(base, "/api/list", folder="vault")[1]["items"]]
+    assert names == ["passwords.txt"]
+    info = get(base, "/api/info", id="pw")[1]
+    assert info["no_read"] is True and info["protected"] is False
+    # content is never read, also not in the (protected) backup folder
+    for fid in ("pw", "hacopy", "bk1"):
+        code, d = get(base, "/api/read", id=fid)
+        assert code == 403 and "no-read" in d["error"]
+    # search by name finds it, search by content does not reveal it
+    assert [i["id"] for i in get(base, "/api/search", q="passwords")[1]["items"]] == ["pw"]
+    assert get(base, "/api/search", q="hunter2", mode="content")[1]["items"] == []
+    # a no-read folder that is not protected can still be organised
+    assert http(base, "POST", "/api/rename", {"id": "pw", "name": "pw.txt"})[0] == 200
+    # the backup folder is both protected and no-read
+    assert http(base, "POST", "/api/trash", {"id": "hacopy"})[0] == 403
+
+
+def test_no_read_content_never_downloaded(env):
+    fake, base = env
+    orig = fake.request
+
+    def spy(method, url, params=None, **kw):
+        if "/files/pw" in url or "/files/hacopy" in url:
+            assert (params or {}).get("alt") != "media" and "/export" not in url
+        return orig(method, url, params=params, **kw)
+    drive.requests.request = spy
+    try:
+        assert get(base, "/api/read", id="pw")[0] == 403
+        assert get(base, "/api/read", id="hacopy")[0] == 403
+    finally:
+        drive.requests.request = orig
+
+
+def test_no_read_option_can_be_empty(env):
+    fake, base = env
+    with open(os.environ["DB_OPTIONS"], "w") as f:
+        json.dump({"protected_folders": [], "hidden_folders": [], "no_read_folders": []}, f)
+    drive._rules["time"] = 0.0
+    assert get(base, "/api/read", id="pw")[1]["text"] == "router password hunter2"

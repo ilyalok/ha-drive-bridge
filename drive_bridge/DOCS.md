@@ -13,7 +13,19 @@ A private bridge between Home Assistant and the owner's Google Drive.
   Their content, thumbnails, links and photo metadata (such as GPS) are never requested.
 - **Protected folders** (option): nothing inside them, or moved into them, can be changed.
   Default: `Home Assistant` (the backup folder).
+- **No-read folders** (option): files inside are listed with name, date and size only;
+  their content is never opened or read, and they are left out of searches by content.
+  Purpose: folders with backups, passwords or other sensitive files.
+  Default: `Home Assistant` (the backup folder).
 - **Hidden folders** (option): treated as if they did not exist.
+
+| Folder rule | List names | Read content | Change |
+|---|---|---|---|
+| Normal | yes | yes | yes (only with read-only mode off) |
+| Protected | yes | yes | no |
+| No-read | yes | no | yes (only with read-only mode off) |
+| Protected + no-read | yes | no | no |
+| Hidden | no | no | no |
 - **Ingress only:** the server answers only Home Assistant's ingress proxy.
 - **Secrets stay inside the app.** The Google client secret and token are stored in the
   app's private data folder, are never returned by any request, and are masked in every

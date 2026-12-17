@@ -5,6 +5,8 @@ Rules enforced here (not by the caller):
   Their content, thumbnails, links and photo metadata (e.g. GPS) are never fetched.
 - Hidden folders: treated as if they did not exist (no list, search, read or change).
 - Protected folders: nothing inside them, or moved into them, may be changed.
+- No-read folders: names, dates and sizes are visible, but the content of files
+  inside them is never read, and they are left out of searches by content.
 - There is no permanent delete, no sharing and no permission change anywhere in
   this module. "Delete" only moves an item to the Drive trash.
 """
@@ -66,6 +68,7 @@ def options():
     return {
         "protected_folders": [s.strip() for s in data.get("protected_folders", ["Home Assistant"]) if s and s.strip()],
         "hidden_folders": [s.strip() for s in data.get("hidden_folders", []) if s and s.strip()],
+        "no_read_folders": [s.strip() for s in data.get("no_read_folders", ["Home Assistant"]) if s and s.strip()],
         "max_read_chars": int(data.get("max_read_chars", 200000)),
     }
 
@@ -95,7 +98,7 @@ def _get(path, params=None):
 
 _lock = threading.Lock()
 _parents = {}       # id -> (parents list, time)
-_rules = {"time": 0.0, "root": None, "protected": set(), "hidden": set()}
+_rules = {"time": 0.0, "root": None, "protected": set(), "hidden": set(), "noread": set()}
 
 
 def _root_id():
@@ -138,6 +141,7 @@ def _refresh_rules(force=False):
         _rules["root"] = root
         _rules["protected"] = _resolve(opts["protected_folders"], children)
         _rules["hidden"] = _resolve(opts["hidden_folders"], children)
+        _rules["noread"] = _resolve(opts["no_read_folders"], children)
         _rules["time"] = time.time()
 
 
@@ -183,6 +187,11 @@ def is_hidden(fid):
 def is_protected(fid):
     _refresh_rules()
     return bool(_ancestry(fid) & _rules["protected"])
+
+
+def is_no_read(fid):
+    _refresh_rules()
+    return bool(_ancestry(fid) & _rules["noread"])
 
 
 def _check_visible(fid):
@@ -261,6 +270,7 @@ def status():
         "storage": about.get("storageQuota", {}),
         "protected_folder_ids": sorted(_rules["protected"]),
         "hidden_folder_count": len(_rules["hidden"]),
+        "no_read_folder_ids": sorted(_rules["noread"]),
     }
 
 
@@ -287,7 +297,10 @@ def search(text, mode="name", page=None):
     if page:
         params["pageToken"] = page
     data = _get("/files", params)
-    return {"query": text, "mode": field, "items": _visible_only(data.get("files", [])),
+    items = _visible_only(data.get("files", []))
+    if field == "fullText" and _rules["noread"]:
+        items = [i for i in items if not is_no_read(i["id"])]
+    return {"query": text, "mode": field, "items": items,
             "next_page": data.get("nextPageToken")}
 
 
@@ -305,6 +318,7 @@ def info(fid):
     f = _get("/files/" + fid, {"fields": FILE_FIELDS})
     out = _clean(f)
     out["protected"] = is_protected(fid)
+    out["no_read"] = is_no_read(fid)
     return out
 
 
@@ -375,6 +389,8 @@ def _pdf_text(data):
 def read(fid, offset=0):
     _check_visible(fid)
     f = _get("/files/" + fid, {"fields": FILE_FIELDS})
+    if is_no_read(fid):
+        raise DriveError(403, "This item is in a no-read folder. Only its name, date and size are available.")
     if is_media(f):
         raise DriveError(403, "Images, videos and audio are never read. Only their name, date and size are available.")
     mime = f.get("mimeType", "")
