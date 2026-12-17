@@ -20,7 +20,7 @@ share or transfer any data.
 
 Access is limited to **reading** files and **organizing / deleting** them
 (deleting always means moving to the Drive trash, which can be undone).
-No change is ever made without passing both layers:
+Changes must pass these layers (deletions all three):
 
 1. **Owner's approval.** The owner uses this app through his AI assistant (Claude).
    The assistant asks the owner and waits for his explicit approval before any
