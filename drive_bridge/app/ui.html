@@ -17,7 +17,13 @@
   .msg { margin-top: 8px; white-space: pre-wrap; } .muted { color: #6b7280; font-size: 14px; }
   .warn { border: 2px solid #b91c1c; background: #fef2f2; }
   .req { border-top: 1px solid #fecaca; padding-top: 10px; margin-top: 10px; }
-  button.danger { background: #b91c1c; }
+  button.danger { background: #b91c1c; font-weight: 700; }
+  .deltitle { color: #b91c1c; font-size: 1.35em; font-weight: 800; margin: 4px 0 8px; }
+  table.det { border-collapse: collapse; margin: 6px 0; }
+  table.det td { padding: 2px 10px 2px 0; vertical-align: top; }
+  table.det td:first-child { color: #555; white-space: nowrap; }
+  table.list { border-collapse: collapse; margin: 6px 0; font-size: .92em; }
+  table.list td { padding: 2px 12px 2px 0; border-bottom: 1px solid #fde2e2; }
 </style>
 </head>
 <body>
@@ -114,18 +120,42 @@ async function refresh() {
   } catch (e) { el.innerHTML = '<span class="bad">' + e.message + '</span>'; }
 }
 function esc(t) { const d = document.createElement("div"); d.textContent = t == null ? "" : String(t); return d.innerHTML; }
-function size(n) { if (n == null) return "folder or Google file"; const u = ["bytes","KB","MB","GB"]; let i = 0; while (n >= 1024 && i < 3) { n /= 1024; i++; } return (i ? n.toFixed(1) : n) + " " + u[i]; }
+function size(n) { if (n == null) return ""; const u = ["bytes","KB","MB","GB"]; let i = 0; while (n >= 1024 && i < 3) { n /= 1024; i++; } return (i ? n.toFixed(1) : n) + " " + u[i]; }
+function sizeOf(n) { return n == null ? "not counted by Google (Google Docs/Sheets/Slides)" : size(n); }
 function renderPending(items) {
   const box = document.getElementById("pendingBox");
   if (!items.length) { box.innerHTML = ""; return; }
-  let h = '<h2>⚠️ Deletions waiting for your approval</h2><div class="card warn">' +
-    '<p><b>Approving moves the item to the Google Drive trash.</b> It can be restored from the trash for 30 days; after that Google deletes it permanently.</p>';
+  let h = '<h2>⚠️ DELETION requests waiting for your approval</h2><div class="card warn">' +
+    '<p><b>Approving DELETES the item: it moves to the Google Drive trash.</b> It can be restored from the trash for 30 days; ' +
+    '<b>after that Google deletes it permanently.</b> Check exactly what is listed before you approve.</p>';
   items.forEach(r => {
-    h += '<div class="req"><b>' + esc(r.name) + '</b><br><span class="muted">Path: ' + esc(r.path) + ' · Type: ' + esc(r.type) +
-      ' · Size: ' + esc(size(r.size)) + ' · Requested: ' + new Date(r.requested * 1000).toLocaleString() + '</span><br>' +
-      '<input type="password" inputmode="numeric" id="pin_' + r.request_id + '" placeholder="Your approval PIN" style="margin-top:8px">' +
-      '<button class="danger" onclick="approve(\'' + r.request_id + '\')">Approve deletion</button> ' +
-      '<button class="secondary" onclick="reject(\'' + r.request_id + '\')">Reject</button>' +
+    const link = "https://drive.google.com/open?id=" + encodeURIComponent(r.file_id);
+    h += '<div class="req"><div class="deltitle">⚠️ DELETE – ' + esc(r.name) + '</div><table class="det">' +
+      '<tr><td>What</td><td><b>' + esc(r.kind || r.type) + '</b></td></tr>' +
+      '<tr><td>Path</td><td>' + esc(r.path) + '</td></tr>';
+    const c = r.contents;
+    if (!c) {
+      h += '<tr><td>Size</td><td>' + esc(sizeOf(r.size)) + '</td></tr>';
+      if (r.modified) h += '<tr><td>Last modified</td><td>' + new Date(r.modified).toLocaleString() + '</td></tr>';
+    } else if (!c.files && !c.folders) {
+      h += '<tr><td>Contents</td><td><b>Empty folder</b> (nothing inside)</td></tr>';
+    } else {
+      const more = c.truncated ? "+" : "";
+      h += '<tr><td>Contents</td><td><b>' + c.files + more + ' files, ' + c.folders + more + ' folders</b> – everything inside is deleted with it</td></tr>' +
+        '<tr><td>Total size</td><td>' + esc(size(c.total_size)) +
+        (c.google_files_without_size ? ' (+' + c.google_files_without_size + ' Google files without size)' : '') + '</td></tr>';
+    }
+    h += '<tr><td>Requested</td><td>' + new Date(r.requested * 1000).toLocaleString() + '</td></tr>' +
+      '<tr><td>Check it</td><td><a href="' + link + '" target="_blank" rel="noopener noreferrer">Open in Google Drive ↗</a></td></tr></table>';
+    if (c && c.items.length) {
+      h += '<b>Inside:</b><table class="list">';
+      c.items.forEach(i => { h += '<tr><td>' + esc(i.path) + '</td><td>' + esc(i.kind) + '</td><td>' + (i.size == null ? "" : esc(size(i.size))) + '</td></tr>'; });
+      h += '</table>';
+      if (c.files + c.folders > c.items.length) h += '<div class="muted">… and ' + (c.files + c.folders - c.items.length) + (c.truncated ? '+' : '') + ' more items. Open it in Google Drive to see everything.</div>';
+    }
+    h += '<input type="password" inputmode="numeric" id="pin_' + r.request_id + '" placeholder="Your approval PIN" style="margin-top:8px">' +
+      '<button class="danger" onclick="approve(\'' + r.request_id + '\')">⚠️ Approve DELETION</button> ' +
+      '<button class="secondary" onclick="reject(\'' + r.request_id + '\')">Reject (keep it)</button>' +
       '<div class="msg" id="pm_' + r.request_id + '"></div></div>';
   });
   box.innerHTML = h + '</div>';

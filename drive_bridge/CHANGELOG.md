@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3
+- Deletion requests are now clearly marked as deletions ("⚠️ DELETE – name", "Approve DELETION") on the app page and in the Home Assistant notification.
+- Each request shows exactly what would be deleted: type in words (PDF, Google Doc, Image…), full path, size and last change for a file; for a folder, how many files and folders are inside, the total size and a list of the first 20 items. A link opens the item in Google Drive to check it first.
+- Extra safety: a folder that contains a protected or hidden folder can never be deleted.
+
 ## 0.2.2
 - After 10 wrong approval PINs in total (since the last correct PIN), approvals are locked until the app is restarted, and Home Assistant shows a notification. The 1-hour lock after 5 wrong PINs in a row stays.
 

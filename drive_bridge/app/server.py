@@ -74,11 +74,40 @@ SETUP_ROUTES = {
 
 def _human_size(n):
     if n is None:
-        return "folder or Google file"
+        return "not counted by Google (Google Docs/Sheets/Slides files)"
     for unit in ("bytes", "KB", "MB", "GB"):
         if n < 1024 or unit == "GB":
             return ("%d %s" % (n, unit)) if unit == "bytes" else ("%.1f %s" % (n, unit))
         n /= 1024.0
+
+
+def _deletion_text(item):
+    """Full description of a deletion request for the Home Assistant notification."""
+    lines = ["**⚠️ This is a DELETION request.**", "",
+             "**What:** %s – %s" % (item["kind"], item["name"]),
+             "**Path:** %s" % item["path"]]
+    c = item.get("contents")
+    if c is None:
+        lines.append("**Size:** %s" % _human_size(item.get("size")))
+        if item.get("modified"):
+            lines.append("**Last modified:** %s" % item["modified"][:16].replace("T", " "))
+    elif not c["files"] and not c["folders"]:
+        lines.append("**Contents:** empty folder")
+    else:
+        more = "+" if c["truncated"] else ""
+        lines.append("**Contents:** %d%s files, %d%s folders, total %s%s" % (
+            c["files"], more, c["folders"], more, _human_size(c["total_size"]),
+            (" (+%d Google files without size)" % c["google_files_without_size"]) if c["google_files_without_size"] else ""))
+        for i in c["items"]:
+            lines.append("- %s (%s%s)" % (i["path"], i["kind"], (", " + _human_size(i["size"])) if i["size"] is not None else ""))
+        shown = len(c["items"])
+        if c["files"] + c["folders"] > shown:
+            lines.append("- … and more (see the app page)")
+    lines += ["", "If approved, everything listed moves to the Google Drive trash: recoverable for 30 days, "
+              "after that Google deletes it **permanently**.",
+              "Open **Drive Bridge** from the sidebar to approve with your PIN or to reject. "
+              "The request expires in 24 hours."]
+    return "\n".join(lines)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -223,11 +252,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not approvals.has_pin():
                     raise drive.DriveError(403, "Deletions are disabled until the owner sets an approval PIN on the app page.")
                 req = approvals.request(item)
-                notify("Drive Bridge: deletion waiting for your approval",
-                       "**Deletion requested:** %s\n\nPath: %s\nSize: %s\n\n"
-                       "If approved, it moves to the Google Drive trash (recoverable for 30 days). "
-                       "Open **Drive Bridge** from the sidebar to approve with your PIN or to reject. "
-                       "The request expires in 24 hours." % (item["name"], item["path"], _human_size(item["size"])),
+                notify("⚠️ DELETE requested: %s" % item["name"], _deletion_text(item),
                        "drive_bridge_approval_" + req["request_id"])
                 log("Deletion requested, waiting for owner approval: %s" % json.dumps(
                     {"id": item["file_id"], "name": item["name"], "path": item["path"]}, ensure_ascii=False))

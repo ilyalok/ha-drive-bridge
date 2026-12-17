@@ -511,15 +511,94 @@ def move(fid, to):
     return _clean(f)
 
 
+KIND_BY_MIME = {
+    FOLDER: "Folder",
+    "application/vnd.google-apps.document": "Google Doc",
+    "application/vnd.google-apps.spreadsheet": "Google Sheet",
+    "application/vnd.google-apps.presentation": "Google Slides",
+    "application/vnd.google-apps.form": "Google Form",
+    "application/vnd.google-apps.drawing": "Google Drawing",
+    "application/vnd.google-apps.shortcut": "Shortcut",
+    "application/pdf": "PDF",
+}
+TRASH_LIST_LIMIT = 20
+TRASH_COUNT_LIMIT = 1000
+
+
+def kind(f):
+    """A human description of the file type, e.g. 'PDF', 'Google Doc', 'Image (JPG)'."""
+    mime = f.get("mimeType", "")
+    if mime in KIND_BY_MIME:
+        return KIND_BY_MIME[mime]
+    ext = os.path.splitext(f.get("name", ""))[1].lstrip(".").upper()
+    for prefix, label in (("image/", "Image"), ("video/", "Video"), ("audio/", "Audio")):
+        if mime.startswith(prefix):
+            return "%s (%s)" % (label, ext) if ext else label
+    if mime.startswith("application/vnd.google-apps."):
+        return "Google file"
+    return ("%s file" % ext) if ext else "File"
+
+
+def _folder_contents(fid):
+    """Walk everything inside a folder (up to TRASH_COUNT_LIMIT items) for the approval page.
+
+    Refuses if anything inside is a protected or hidden folder, so trashing a
+    parent can never take a protected folder with it."""
+    _refresh_rules()
+    blocked = _rules["protected"] | _rules["hidden"]
+    files = folders = google_files = total = 0
+    listed, truncated = [], False
+    queue = [(fid, "")]
+    while queue and not truncated:
+        parent, prefix = queue.pop(0)
+        page = None
+        while True:
+            params = {"q": "'%s' in parents and trashed=false" % _escape(parent),
+                      "fields": "nextPageToken,files(id,name,mimeType,size)",
+                      "orderBy": "folder,name", "pageSize": 1000}
+            if page:
+                params["pageToken"] = page
+            data = _get("/files", params)
+            for f in data.get("files", []):
+                if f["id"] in blocked:
+                    raise DriveError(403, "This folder contains a protected or hidden folder and cannot be deleted.")
+                rel = prefix + f.get("name", "")
+                is_folder = f.get("mimeType") == FOLDER
+                if is_folder:
+                    folders += 1
+                    queue.append((f["id"], rel + "/"))
+                else:
+                    files += 1
+                    if f.get("size") is not None:
+                        total += int(f["size"])
+                    else:
+                        google_files += 1
+                if len(listed) < TRASH_LIST_LIMIT:
+                    listed.append({"path": rel + ("/" if is_folder else ""), "kind": kind(f),
+                                   "size": int(f["size"]) if f.get("size") is not None else None})
+                if files + folders >= TRASH_COUNT_LIMIT:
+                    truncated = True
+                    break
+            page = data.get("nextPageToken")
+            if truncated or not page:
+                break
+    return {"files": files, "folders": folders, "total_size": total,
+            "google_files_without_size": google_files, "truncated": truncated,
+            "items": listed}
+
+
 def describe_for_trash(fid):
-    """Check that the item may be trashed and describe it for the owner's approval."""
+    """Check that the item may be trashed and describe it fully for the owner's approval."""
     _check_changeable(fid)
     f = _get("/files/" + fid, {"fields": FILE_FIELDS})
     if f.get("trashed"):
         raise DriveError(400, "This item is already in the trash.")
     out = _clean(f)
-    return {"file_id": fid, "name": out["name"], "type": out["type"],
-            "size": out.get("size"), "path": path(fid)["path"]}
+    item = {"file_id": fid, "name": out["name"], "type": out["type"], "kind": kind(f),
+            "size": out.get("size"), "modified": out.get("modified"), "path": path(fid)["path"]}
+    if out["type"] == "folder":
+        item["contents"] = _folder_contents(fid)
+    return item
 
 
 def trash(fid):

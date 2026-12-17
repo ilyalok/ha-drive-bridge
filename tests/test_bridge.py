@@ -538,7 +538,7 @@ def test_trash_is_only_a_request_until_owner_approves(env):
     assert fake.files["txt"]["trashed"] is False
     assert d["item"]["path"] == "/Documents/notes.txt"
     title, msg = fake.notes[-1]
-    assert "approval" in title and "notes.txt" in msg and "30 days" in msg
+    assert "DELETE" in title and "notes.txt" in msg and "30 days" in msg
     assert [p["file_id"] for p in get(base, "/api/pending")[1]["pending"]] == ["txt"]
     rid = d["request_id"]
     code, e = http(base, "POST", "/setup/approve", {"request_id": rid, "pin": "000000"})
@@ -645,3 +645,61 @@ def test_correct_pin_resets_total_failures(env):
         assert http(base, "POST", "/setup/approve", {"request_id": rid, "pin": "246810"})[0] == 200
         fake.files["txt"]["trashed"] = False
     assert approvals.hard_locked() is False
+
+
+def test_trash_request_describes_file_fully(env):
+    fake, base = env
+    approvals.set_pin("246810")
+    d = http(base, "POST", "/api/trash", {"id": "pdf"})[1]
+    it = d["item"]
+    assert it["kind"] == "PDF" and it["path"] == "/Documents/invoice.pdf"
+    assert it["size"] == len(fake.blobs["pdf"]) and it["modified"].startswith("2026-12-01")
+    title, msg = fake.notes[-1]
+    assert title.startswith("⚠️ DELETE") and "invoice.pdf" in title
+    assert "DELETION" in msg and "PDF" in msg and "/Documents/invoice.pdf" in msg and "permanently" in msg
+
+
+def test_trash_request_lists_folder_contents(env):
+    fake, base = env
+    approvals.set_pin("246810")
+    fake.files["gdoc"].pop("size", None)        # Drive reports no size for Google Docs
+    it = http(base, "POST", "/api/trash", {"id": "docs"})[1]["item"]
+    c = it["contents"]
+    assert it["kind"] == "Folder"
+    assert c["folders"] == 1 and c["files"] == 8 and c["google_files_without_size"] == 1
+    assert c["total_size"] == sum(int(f["size"]) for f in fake.files.values()
+                                  if "docs" in f["parents"] and not f["trashed"] and "size" in f)
+    paths = [i["path"] for i in c["items"]]
+    assert "Archive/" in paths and "invoice.pdf" in paths and "old.txt" not in paths
+    msg = fake.notes[-1][1]
+    assert "8 files, 1 folders" in msg and "invoice.pdf" in msg
+
+
+def test_trash_request_empty_folder(env):
+    fake, base = env
+    approvals.set_pin("246810")
+    it = http(base, "POST", "/api/trash", {"id": "sub"})[1]["item"]
+    assert it["contents"]["files"] == 0 and it["contents"]["folders"] == 0
+    assert "empty folder" in fake.notes[-1][1]
+
+
+def test_cannot_trash_parent_of_protected_folder(env):
+    # defense in depth: even if a protected folder ever sat inside another folder,
+    # trashing the outer folder must be refused
+    fake, base = env
+    approvals.set_pin("246810")
+    fake.add("outer", "Outer", FOLDER)
+    fake.add("inner", "Inner", FOLDER, parents=["outer"])
+    drive._refresh_rules()
+    drive._rules["protected"] = drive._rules["protected"] | {"inner"}
+    code, d = http(base, "POST", "/api/trash", {"id": "outer"})
+    assert code == 403 and "protected" in d["error"]
+    assert approvals.pending() == []
+
+
+def test_folder_listing_is_capped(env, monkeypatch):
+    fake, base = env
+    approvals.set_pin("246810")
+    monkeypatch.setattr(drive, "TRASH_COUNT_LIMIT", 5)
+    c = http(base, "POST", "/api/trash", {"id": "docs"})[1]["item"]["contents"]
+    assert c["truncated"] is True and c["files"] + c["folders"] == 5
