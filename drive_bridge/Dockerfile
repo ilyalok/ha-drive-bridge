@@ -1,12 +1,12 @@
 FROM ghcr.io/home-assistant/base:latest
 
 # Only pure-Python libraries are used, so nothing has to be compiled.
+# Versions are pinned in requirements.txt (watched by Dependabot).
+COPY requirements.txt /tmp/requirements.txt
 RUN apk add --no-cache python3 py3-pip \
     && python3 -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir \
-        requests==2.32.3 \
-        pypdf==5.1.0 \
-        openpyxl==3.1.5
+    && /opt/venv/bin/pip install --no-cache-dir -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
 
 COPY app /app
 COPY run.sh /run.sh

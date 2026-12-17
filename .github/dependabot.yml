@@ -1,0 +1,10 @@
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /drive_bridge
+    schedule:
+      interval: monthly
+  - package-ecosystem: docker
+    directory: /drive_bridge
+    schedule:
+      interval: monthly
