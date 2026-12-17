@@ -41,6 +41,11 @@ other service by the app.
 
 ## Installation in Home Assistant
 
+Before installing, create your own Google Cloud project and a "Desktop app" OAuth client
+(about 15 minutes, free). Every user needs their own: nothing in this repository gives
+access to anyone else's Drive. Step-by-step guide:
+[Before you start: your own Google Cloud project](drive_bridge/DOCS.md#before-you-start-your-own-google-cloud-project).
+
 1. Settings → Apps → Install app → ⋮ → Repositories → add
    `https://github.com/ilyalok/ha-drive-bridge`.
 2. Install **Drive Bridge**, start it, and follow the steps on its page.

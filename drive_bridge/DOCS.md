@@ -39,10 +39,83 @@ A private bridge between Home Assistant and the owner's Google Drive.
   app's private data folder, are never returned by any request, and are masked in every
   response and log line. The app's data is excluded from Home Assistant backups.
 
+## Before you start: your own Google Cloud project
+
+Every person who installs this app creates **their own** Google Cloud project and OAuth
+client, and signs in with **their own** Google account. Nothing in this repository gives
+access to anyone's Drive: the author's client, secret and tokens exist only inside the
+author's own Home Assistant. Setup takes about 15 minutes and costs nothing.
+
+Go to the [Google Cloud console](https://console.cloud.google.com/) and sign in with the
+Google account whose Drive you want to use.
+
+### 1. Create a project
+1. Click the project picker at the top of the page → **New project**.
+2. Name it, for example `HA Drive Bridge`, and click **Create**.
+3. Make sure the new project is selected in the project picker before you continue.
+
+### 2. Turn on the Google Drive API
+1. Menu → **APIs & Services** → **Library**.
+2. Search for **Google Drive API**, open it and click **Enable**.
+
+### 3. Set up the Google Auth platform (consent screen)
+1. Menu → **Google Auth platform**. If it says "Google Auth platform not configured yet",
+   click **Get started**.
+2. **App information:** App name, for example `HA Drive Bridge` (do not use the word
+   "Google" in the name). User support email: your own address. Click **Next**.
+3. **Audience:** choose **External** (a personal Gmail account cannot choose Internal).
+   Click **Next**.
+4. **Contact information:** your own address. Click **Next**.
+5. Agree to the Google API Services User Data Policy and click **Create**.
+
+### 4. Add the Drive permission (scope)
+1. Google Auth platform → **Data Access** → **Add or remove scopes**.
+2. Find `https://www.googleapis.com/auth/drive` (Google Drive API – see, edit, create and
+   delete all of your Google Drive files) and tick it. If it is not in the list, paste it
+   into **Manually add scopes**. Click **Update**, then **Save**.
+
+This is the only permission the app asks for. Read and write are limited by the app's own
+rules (protected / no-read / hidden folders, Home Assistant read-only mode and the
+approval PIN), not by Google.
+
+### 5. Create the OAuth client and download its JSON
+1. Google Auth platform → **Clients** → **Create client**.
+2. Application type: **Desktop app**. Name: for example `Drive Bridge`.
+   Do **not** choose "Web application" – the app refuses web clients.
+3. If the page shows the option **Use this client for an AI-powered agent**, tick it when
+   an AI assistant will use the app on your behalf.
+4. Click **Create**, then **Download JSON** right away. Google may not show the client
+   secret again later (if it is lost, add a new secret on the client's page).
+5. **Keep this file private.** Do not send it to anyone, upload it anywhere or show it to
+   an AI assistant. After you paste it into the app (Setup, step 2) you can delete the
+   downloaded copy: the app keeps its own copy in its private folder.
+
+### 6. Publish the app (so you do not have to sign in again every week)
+While the publishing status is **Testing**, Google lets the sign-in expire after **7 days**
+and you would have to sign in again every week. To avoid that, move it to production:
+
+1. Google Auth platform → **Branding**. Fill in:
+   - **Application home page** and **Application privacy policy link**: pages that you
+     control. The simplest way is to fork this repository on GitHub and use your fork's
+     `README.md` and `PRIVACY.md` pages (edit the contact details in `PRIVACY.md` first).
+   - **Authorized domains:** the domain of those pages, for example `github.com`.
+   - Click **Save**.
+2. Google Auth platform → **Audience** → **Publish app** → **Confirm**. The status changes
+   to **In production**.
+
+You do **not** need Google's verification for personal use (fewer than 100 users).
+Because the app is not verified, the sign-in shows **"Google hasn't verified this app"**:
+check that the app name is the one you created, then choose **Advanced** →
+**Go to <your app name> (unsafe)**. This warning is expected for your own private app.
+
+If **Publish app** stays disabled, Google is still missing one of the Branding fields
+above (home page, privacy policy or authorized domain).
+
 ## Setup
 
 1. Install the app and start it. Open its page from the sidebar (Drive Bridge).
-2. Paste the JSON file of your Google Cloud "Desktop app" OAuth client and save.
+2. Paste the JSON file of your own Google Cloud "Desktop app" OAuth client and save
+   (see [Before you start](#before-you-start-your-own-google-cloud-project)).
 3. Create the sign-in link, sign in, and allow access to Google Drive.
    Google shows an "unverified app" warning for private apps: choose Advanced and continue.
 4. **The "This site can't be reached" page is expected.** After you allow access, Google
