@@ -1,5 +1,5 @@
 name: Drive Bridge
-version: "0.1.2"
+version: "0.1.3"
 slug: drive_bridge
 description: Private bridge between Home Assistant and the owner's Google Drive
 url: https://github.com/ilyalok/ha-drive-bridge
@@ -20,8 +20,10 @@ backup_exclude:
 options:
   protected_folders:
     - Home Assistant
+    - Home Assistant Backups
   no_read_folders:
     - Home Assistant
+    - Home Assistant Backups
   hidden_folders: []
   max_read_chars: 200000
   max_download_mb: 25

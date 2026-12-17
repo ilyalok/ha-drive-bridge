@@ -12,11 +12,11 @@ A private bridge between Home Assistant and the owner's Google Drive.
 - **Images, videos and audio:** only name, type, dates and size are returned.
   Their content, thumbnails, links and photo metadata (such as GPS) are never requested.
 - **Protected folders** (option): nothing inside them, or moved into them, can be changed.
-  Default: `Home Assistant` (the backup folder).
+  Default: `Home Assistant` and `Home Assistant Backups` (the backup folders).
 - **No-read folders** (option): files inside are listed with name, date and size only;
   their content is never opened or read, and they are left out of searches by content.
   Purpose: folders with backups, passwords or other sensitive files.
-  Default: `Home Assistant` (the backup folder).
+  Default: `Home Assistant` and `Home Assistant Backups` (the backup folders).
 - **Hidden folders** (option): treated as if they did not exist.
 
 | Folder rule | List names | Read content | Change |
@@ -39,8 +39,26 @@ A private bridge between Home Assistant and the owner's Google Drive.
 2. Paste the JSON file of your Google Cloud "Desktop app" OAuth client and save.
 3. Create the sign-in link, sign in, and allow access to Google Drive.
    Google shows an "unverified app" warning for private apps: choose Advanced and continue.
-4. The browser then opens an address on 127.0.0.1 that cannot be reached. Copy that full
-   address and paste it into step 3 of the app page.
+4. **The "This site can't be reached" page is expected.** After you allow access, Google
+   sends the browser to `http://127.0.0.1:8765/?state=...&code=...`. This is how Google
+   finishes sign-in for desktop-type apps: it returns the one-time code to a local
+   (loopback) address. Nothing runs there, so the browser shows "This site can't be reached"
+   / `ERR_CONNECTION_REFUSED`. Do not reload the page. Copy the whole address from the
+   address bar, paste it into step 3 of the app page and press Connect (within 15 minutes).
+   The code works only once and only together with this app's secret check, but do not
+   share the address.
+5. Check the status line at the top of the app page. If it shows a warning that folder
+   names were not found, fix them in the Configuration tab and restart the app.
+
+Folder names are matched against folders at the top level of My Drive (not case
+sensitive). Names that are not found are listed as a warning on the app page and in
+`api/status` (`folders_not_found`), because a wrong name protects nothing.
+
+## Re-connecting later
+
+If Google access is lost (revoked, password change, or the app was disconnected), Home
+Assistant shows a notification "Drive Bridge needs to reconnect". Open the app page and
+repeat steps 3-4 of Setup (the client file is already saved).
 
 ## API (relative to the app's ingress URL)
 

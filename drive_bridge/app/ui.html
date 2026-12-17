@@ -40,8 +40,12 @@
 
 <h2>Step 3 – Paste the address</h2>
 <div class="card">
-  <p class="muted">After you allow access, the browser opens a page that cannot be reached (127.0.0.1). That is expected.
-  Copy the full address from the address bar of that page and paste it here.</p>
+  <p><b>This step looks like an error, but it is the normal way to finish.</b></p>
+  <p class="muted">After you allow access, Google sends the browser to <code>http://127.0.0.1:8765/</code> with a one-time code
+  in the address. Nothing runs at that address, so the browser shows <b>"This site can't be reached"</b> /
+  <b>ERR_CONNECTION_REFUSED</b>. That is expected. <b>Do not reload the page.</b>
+  Click the address bar of that page, copy the whole address (it starts with <code>http://127.0.0.1:8765/?state=</code>)
+  and paste it here within 15 minutes. Do not send this address to anyone.</p>
   <input id="back" placeholder="http://127.0.0.1:8765/?state=...&code=...">
   <button onclick="finish()">Connect</button>
   <div class="msg" id="m3"></div>
@@ -70,7 +74,14 @@ async function refresh() {
     const s = await call("setup/state");
     if (!s.connected) { el.innerHTML = '<span class="bad">Not connected.</span> ' + (s.client_saved ? "Client file saved – continue with step 2." : "Start with step 1."); return; }
     const st = await call("api/status");
-    el.innerHTML = '<span class="ok">Connected</span> to ' + (st.account || "Google Drive") + ".";
+    let html = '<span class="ok">Connected</span> to ' + (st.account || "Google Drive") + ".";
+    const nf = st.folders_not_found || {};
+    const keys = Object.keys(nf);
+    if (keys.length) {
+      html += '<div class="bad" style="margin-top:8px">Warning: these folder names from the Configuration tab were not found at the top level of My Drive, so they are NOT protected: ' +
+        keys.map(k => k + ": " + nf[k].join(", ")).join("; ") + '. Fix the names in the Configuration tab and restart the app.</div>';
+    }
+    el.innerHTML = html;
   } catch (e) { el.innerHTML = '<span class="bad">' + e.message + '</span>'; }
 }
 async function saveClient() {

@@ -40,6 +40,9 @@ other service by the app.
 1. Settings → Apps → Install app → ⋮ → Repositories → add
    `https://github.com/ilyalok/ha-drive-bridge`.
 2. Install **Drive Bridge**, start it, and follow the steps on its page.
+3. Sign-in ends on a page that says "This site can't be reached" (address `127.0.0.1`).
+   **That is expected**: copy the full address from the address bar and paste it into
+   the app page. See [drive_bridge/DOCS.md](drive_bridge/DOCS.md#setup).
 
 Full details and the list of endpoints: [drive_bridge/DOCS.md](drive_bridge/DOCS.md).
 

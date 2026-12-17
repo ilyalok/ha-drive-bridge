@@ -448,3 +448,29 @@ def test_download_limit_option(env):
     opts["max_download_mb"] = 999                               # clamped to 100
     json.dump(opts, open(os.environ["DB_OPTIONS"], "w"))
     assert drive.options()["max_download_mb"] == 100
+
+
+def test_folder_names_not_found_are_reported(env):
+    fake, base = env
+    fake.add("hab", "Home Assistant Backups", FOLDER)
+    fake.add("bk9", "backup.tar", "application/x-tar", parents=["hab"], blob=b"x")
+    opts = json.load(open(os.environ["DB_OPTIONS"]))
+    opts["protected_folders"] = ["home assistant backups", "Typo Folder"]
+    json.dump(opts, open(os.environ["DB_OPTIONS"], "w"))
+    drive._rules["time"] = 0.0
+    st = get(base, "/api/status")[1]
+    assert st["folders_not_found"] == {"protected_folders": ["Typo Folder"]}
+    assert "hab" in st["protected_folder_ids"]                    # case-insensitive match
+    assert http(base, "POST", "/api/trash", {"id": "bk9"})[0] == 403
+
+
+def test_default_options_cover_both_backup_folders(env):
+    fake, base = env
+    fake.add("hab", "Home Assistant Backups", FOLDER)
+    fake.add("bk9", "backup.txt", "text/plain", parents=["hab"], blob=b"secret")
+    os.remove(os.environ["DB_OPTIONS"])                            # no options file: defaults
+    drive._rules["time"] = 0.0
+    assert get(base, "/api/read", id="bk9")[0] == 403
+    assert http(base, "POST", "/api/trash", {"id": "bk9"})[0] == 403
+    st = get(base, "/api/status")[1]
+    assert st["folders_not_found"] == {}

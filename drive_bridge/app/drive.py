@@ -27,6 +27,9 @@ OPTIONS_FILE = os.environ.get("DB_OPTIONS", "/data/options.json")
 FOLDER = "application/vnd.google-apps.folder"
 FILE_FIELDS = "id,name,mimeType,modifiedTime,createdTime,size,parents,trashed,webViewLink"
 CACHE_SECONDS = 600
+# Backup folders: Home Assistant's own Google Drive backup uses "Home Assistant",
+# the "Home Assistant Google Drive Backup" app uses "Home Assistant Backups".
+DEFAULT_SENSITIVE = ["Home Assistant", "Home Assistant Backups"]
 
 MEDIA_MIME_PREFIXES = ("image/", "video/", "audio/")
 MEDIA_MIME_EXACT = {
@@ -65,9 +68,9 @@ def options():
     except (OSError, ValueError):
         data = {}
     return {
-        "protected_folders": [s.strip() for s in data.get("protected_folders", ["Home Assistant"]) if s and s.strip()],
+        "protected_folders": [s.strip() for s in data.get("protected_folders", DEFAULT_SENSITIVE) if s and s.strip()],
         "hidden_folders": [s.strip() for s in data.get("hidden_folders", []) if s and s.strip()],
-        "no_read_folders": [s.strip() for s in data.get("no_read_folders", ["Home Assistant"]) if s and s.strip()],
+        "no_read_folders": [s.strip() for s in data.get("no_read_folders", DEFAULT_SENSITIVE) if s and s.strip()],
         "max_read_chars": int(data.get("max_read_chars", 200000)),
         "max_download_mb": min(100, max(1, int(data.get("max_download_mb", 25)))),
     }
@@ -98,7 +101,8 @@ def _get(path, params=None):
 
 _lock = threading.Lock()
 _parents = {}       # id -> (parents list, time)
-_rules = {"time": 0.0, "root": None, "protected": set(), "hidden": set(), "noread": set()}
+_rules = {"time": 0.0, "root": None, "protected": set(), "hidden": set(), "noread": set(),
+          "missing": {}}
 
 
 def _root_id():
@@ -106,16 +110,25 @@ def _root_id():
     return _rules["root"]
 
 
-def _resolve(names_or_ids, root_children):
+def _resolve(names_or_ids, root_children, missing=None):
+    """Turn configured names or IDs of top-level folders into folder IDs.
+
+    Names that match no top-level folder are added to `missing`, so the status
+    page can warn about them instead of silently protecting nothing.
+    """
     ids = set()
     by_name = {}
     for f in root_children:
-        by_name.setdefault(f["name"], []).append(f["id"])
+        by_name.setdefault(f["name"].casefold(), []).append(f["id"])
+    root_ids = {f["id"] for f in root_children}
     for item in names_or_ids:
-        if item in by_name:
-            ids.update(by_name[item])
-        elif re.fullmatch(r"[A-Za-z0-9_\-]{20,}", item):
+        key = item.casefold()
+        if key in by_name:
+            ids.update(by_name[key])
+        elif item in root_ids:
             ids.add(item)
+        elif missing is not None:
+            missing.append(item)
     return ids
 
 
@@ -137,11 +150,16 @@ def _refresh_rules(force=False):
         token = data.get("nextPageToken")
         if not token:
             break
+    missing = {"protected_folders": [], "hidden_folders": [], "no_read_folders": []}
+    protected = _resolve(opts["protected_folders"], children, missing["protected_folders"])
+    hidden = _resolve(opts["hidden_folders"], children, missing["hidden_folders"])
+    noread = _resolve(opts["no_read_folders"], children, missing["no_read_folders"])
     with _lock:
         _rules["root"] = root
-        _rules["protected"] = _resolve(opts["protected_folders"], children)
-        _rules["hidden"] = _resolve(opts["hidden_folders"], children)
-        _rules["noread"] = _resolve(opts["no_read_folders"], children)
+        _rules["protected"] = protected
+        _rules["hidden"] = hidden
+        _rules["noread"] = noread
+        _rules["missing"] = {k: v for k, v in missing.items() if v}
         _rules["time"] = time.time()
 
 
@@ -271,6 +289,7 @@ def status():
         "protected_folder_ids": sorted(_rules["protected"]),
         "hidden_folder_count": len(_rules["hidden"]),
         "no_read_folder_ids": sorted(_rules["noread"]),
+        "folders_not_found": _rules["missing"],
     }
 
 
