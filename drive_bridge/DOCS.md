@@ -12,7 +12,7 @@ A private bridge between Home Assistant and the owner's Google Drive.
 - **Every deletion needs the owner's approval.** `api/trash` only creates a request and
   Home Assistant shows a notification. Nothing moves to the trash until the owner approves
   the request on the app page with the approval PIN. The PIN is stored only as a salted
-  hash, is never returned, and 5 wrong PINs lock approvals for an hour. Requests expire
+  hash, is never returned, 5 wrong PINs in a row lock approvals for an hour, and 10 wrong PINs in total (since the last correct one) lock them until the app is restarted, with a Home Assistant notification. Requests expire
   after 24 hours. Rejecting needs no PIN. A forgotten PIN can only be reset by
   reinstalling the app (which also removes the Google connection).
 - **Images, videos and audio:** only name, type, dates and size are returned.

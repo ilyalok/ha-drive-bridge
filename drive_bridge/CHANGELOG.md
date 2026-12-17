@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.2
+- After 10 wrong approval PINs in total (since the last correct PIN), approvals are locked until the app is restarted, and Home Assistant shows a notification. The 1-hour lock after 5 wrong PINs in a row stays.
+
 ## 0.2.1
 - The approval PIN can now be 4 to 12 digits (was 6 to 12).
 

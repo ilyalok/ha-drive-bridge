@@ -94,7 +94,7 @@ def env(monkeypatch):
     for f in (approvals.PIN_FILE, approvals.PENDING_FILE):
         if os.path.exists(f):
             os.remove(f)
-    approvals._failures.update(count=0, locked_until=0.0)
+    approvals._failures.update(count=0, total=0, locked_until=0.0, hard_locked=False)
     notes = []
     monkeypatch.setattr(server, "notify", lambda title, msg, nid="x": notes.append((title, msg)))
     fake.notes = notes
@@ -615,3 +615,33 @@ def test_pin_length_4_to_12(tmp_path, monkeypatch):
         except approvals.ApprovalError as e:
             assert e.status == 400
     approvals.set_pin("1234")
+
+
+def test_ten_wrong_pins_lock_until_restart(env):
+    fake, base = env
+    approvals.set_pin("246810")
+    rid = http(base, "POST", "/api/trash", {"id": "txt"})[1]["request_id"]
+    bad = lambda i: http(base, "POST", "/setup/approve", {"request_id": rid, "pin": "11111%d" % i})[0]
+    assert [bad(i) for i in range(5)][-1] == 429
+    approvals._failures["locked_until"] = 0.0            # the hour passes
+    codes = [bad(i) for i in range(5)]
+    assert codes == [403, 403, 403, 403, 423]
+    approvals._failures["locked_until"] = 0.0
+    # right PIN refused, changing the PIN refused, state shows the lock, notification sent
+    assert http(base, "POST", "/setup/approve", {"request_id": rid, "pin": "246810"})[0] == 423
+    assert http(base, "POST", "/setup/pin", {"new_pin": "1234", "current_pin": "246810"})[0] == 423
+    assert get(base, "/setup/state")[1]["approvals_locked"] is True
+    assert any("locked" in t for t, _ in fake.notes)
+    assert fake.files["txt"]["trashed"] is False
+
+
+def test_correct_pin_resets_total_failures(env):
+    fake, base = env
+    approvals.set_pin("246810")
+    for _ in range(3):
+        rid = http(base, "POST", "/api/trash", {"id": "txt"})[1]["request_id"]
+        for i in range(4):
+            assert http(base, "POST", "/setup/approve", {"request_id": rid, "pin": "11111%d" % i})[0] == 403
+        assert http(base, "POST", "/setup/approve", {"request_id": rid, "pin": "246810"})[0] == 200
+        fake.files["txt"]["trashed"] = False
+    assert approvals.hard_locked() is False

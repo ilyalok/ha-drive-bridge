@@ -154,6 +154,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/setup/state":
             self._run(lambda: {"client_saved": oauth.has_client(), "connected": oauth.connected(),
                                "pin_set": approvals.has_pin(),
+                               "approvals_locked": approvals.hard_locked(),
                                "pending": approvals.pending()})
             return
         if route not in READ_ROUTES:
@@ -263,6 +264,19 @@ def _backup_folder_found(name):
 
 
 drive.on_backup_folder_found = _backup_folder_found
+
+
+def _approvals_hard_locked():
+    log("SECURITY approvals locked after 10 wrong PINs")
+    notify("Drive Bridge: deletion approvals locked",
+           "The wrong approval PIN was entered 10 times, so deletion approvals are locked. "
+           "Nothing was deleted. If this was not you, someone has access to your Home Assistant: "
+           "check your users and sessions. To unlock, restart the app "
+           "(Settings > Apps > Drive Bridge > Restart).",
+           "drive_bridge_approvals_locked")
+
+
+approvals.on_hard_lock = _approvals_hard_locked
 
 
 def main():

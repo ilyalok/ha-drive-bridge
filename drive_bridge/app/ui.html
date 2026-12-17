@@ -103,6 +103,10 @@ async function refresh() {
         'Nothing to do: if it is created later (for example when Home Assistant\'s own Google Drive backup is turned on), ' +
         'it will be protected and no-read automatically, and you will get a notification in Home Assistant.</div>';
     });
+    if (s.approvals_locked) {
+      html += '<div class="bad" style="margin-top:8px">⚠️ Approvals are locked: the wrong PIN was entered 10 times. ' +
+        'If that was not you, someone has access to your Home Assistant. Restart the app to unlock (Settings → Apps → Drive Bridge → Restart).</div>';
+    }
     if (!s.pin_set) {
       html += '<div class="bad" style="margin-top:8px">No approval PIN is set yet, so deletions are disabled. Set one in step 4.</div>';
     }
