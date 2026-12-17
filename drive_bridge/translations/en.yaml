@@ -19,3 +19,10 @@ configuration:
   max_read_chars:
     name: Maximum characters per read
     description: Longer documents are returned in parts (use the offset parameter).
+  max_download_mb:
+    name: Maximum file size to read (MB)
+    description: >-
+      Files larger than this are not read (1-100, default 25). The whole file is
+      held in the Home Assistant server's memory while its text is extracted, so a
+      higher limit uses more memory. Google Docs, Sheets and Slides also have
+      Google's own export limit of about 10 MB.

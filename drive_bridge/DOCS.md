@@ -26,6 +26,8 @@ A private bridge between Home Assistant and the owner's Google Drive.
 | No-read | yes | no | yes (only with read-only mode off) |
 | Protected + no-read | yes | no | no |
 | Hidden | no | no | no |
+- **Size limit for reading** (option `max_download_mb`, 1-100 MB, default 25): larger
+  files are not read, to protect the server's memory.
 - **Ingress only:** the server answers only Home Assistant's ingress proxy.
 - **Secrets stay inside the app.** The Google client secret and token are stored in the
   app's private data folder, are never returned by any request, and are masked in every

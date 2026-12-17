@@ -26,7 +26,6 @@ OPTIONS_FILE = os.environ.get("DB_OPTIONS", "/data/options.json")
 
 FOLDER = "application/vnd.google-apps.folder"
 FILE_FIELDS = "id,name,mimeType,modifiedTime,createdTime,size,parents,trashed,webViewLink"
-MAX_DOWNLOAD = 25 * 1024 * 1024
 CACHE_SECONDS = 600
 
 MEDIA_MIME_PREFIXES = ("image/", "video/", "audio/")
@@ -70,6 +69,7 @@ def options():
         "hidden_folders": [s.strip() for s in data.get("hidden_folders", []) if s and s.strip()],
         "no_read_folders": [s.strip() for s in data.get("no_read_folders", ["Home Assistant"]) if s and s.strip()],
         "max_read_chars": int(data.get("max_read_chars", 200000)),
+        "max_download_mb": min(100, max(1, int(data.get("max_download_mb", 25)))),
     }
 
 
@@ -336,14 +336,22 @@ def path(fid):
 
 
 def _download(fid, size):
-    if size is not None and int(size) > MAX_DOWNLOAD:
-        raise DriveError(413, "The file is larger than 25 MB and is not read.")
+    """Download a file for reading. Files above the size limit are refused.
+
+    The whole file is held in memory while its text is extracted, so the limit
+    protects the Home Assistant server. Set it with the max_download_mb option.
+    """
+    limit_mb = options()["max_download_mb"]
+    limit = limit_mb * 1024 * 1024
+    too_big = DriveError(413, "The file is larger than %d MB (the max_download_mb option) and is not read." % limit_mb)
+    if size is not None and int(size) > limit:
+        raise too_big
     resp = _request("GET", "/files/" + fid, {"alt": "media"}, stream=True)
     buf = io.BytesIO()
     for chunk in resp.iter_content(65536):
         buf.write(chunk)
-        if buf.tell() > MAX_DOWNLOAD:
-            raise DriveError(413, "The file is larger than 25 MB and is not read.")
+        if buf.tell() > limit:
+            raise too_big
     return buf.getvalue()
 
 

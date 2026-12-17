@@ -430,3 +430,21 @@ def test_no_read_option_can_be_empty(env):
         json.dump({"protected_folders": [], "hidden_folders": [], "no_read_folders": []}, f)
     drive._rules["time"] = 0.0
     assert get(base, "/api/read", id="pw")[1]["text"] == "router password hunter2"
+
+
+def test_download_limit_option(env):
+    fake, base = env
+    fake.add("mid", "mid.txt", "text/plain", parents=["docs"], blob=b"a" * 10, size=40 * 1024 * 1024)
+    assert get(base, "/api/read", id="mid")[0] == 413          # default 25 MB
+    opts = json.load(open(os.environ["DB_OPTIONS"]))
+    opts["max_download_mb"] = 50
+    json.dump(opts, open(os.environ["DB_OPTIONS"], "w"))
+    assert get(base, "/api/read", id="mid")[0] == 200
+    opts["max_download_mb"] = 1
+    json.dump(opts, open(os.environ["DB_OPTIONS"], "w"))
+    fake.add("two", "two.txt", "text/plain", parents=["docs"], blob=b"b" * (2 * 1024 * 1024))
+    code, d = get(base, "/api/read", id="two")
+    assert code == 413 and "1 MB" in d["error"]
+    opts["max_download_mb"] = 999                               # clamped to 100
+    json.dump(opts, open(os.environ["DB_OPTIONS"], "w"))
+    assert drive.options()["max_download_mb"] == 100

@@ -12,6 +12,6 @@ COPY app /app
 COPY run.sh /run.sh
 RUN chmod a+x /run.sh
 
-LABEL io.hass.version="0.1.1" io.hass.type="app" io.hass.arch="aarch64|amd64"
+LABEL io.hass.version="0.1.2" io.hass.type="app" io.hass.arch="aarch64|amd64"
 
 CMD [ "/run.sh" ]
