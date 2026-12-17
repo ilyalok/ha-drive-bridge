@@ -78,9 +78,14 @@ async function refresh() {
     const nf = st.folders_not_found || {};
     const keys = Object.keys(nf);
     if (keys.length) {
-      html += '<div class="bad" style="margin-top:8px">Warning: these folder names from the Configuration tab were not found at the top level of My Drive, so they are NOT protected: ' +
+      html += '<div class="bad" style="margin-top:8px">Warning: these folder names that you added in the Configuration tab were not found at the top level of My Drive (maybe a typo), so they are NOT protected: ' +
         keys.map(k => k + ": " + nf[k].join(", ")).join("; ") + '. Fix the names in the Configuration tab and restart the app.</div>';
     }
+    (st.backup_folders_waiting || []).forEach(n => {
+      html += '<div class="muted" style="margin-top:8px">ℹ️ The backup folder "' + n + '" does not exist in your Drive yet. ' +
+        'Nothing to do: if it is created later (for example when Home Assistant\'s own Google Drive backup is turned on), ' +
+        'it will be protected and no-read automatically, and you will get a notification in Home Assistant.</div>';
+    });
     el.innerHTML = html;
   } catch (e) { el.innerHTML = '<span class="bad">' + e.message + '</span>'; }
 }

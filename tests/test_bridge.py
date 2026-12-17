@@ -474,3 +474,35 @@ def test_default_options_cover_both_backup_folders(env):
     assert http(base, "POST", "/api/trash", {"id": "bk9"})[0] == 403
     st = get(base, "/api/status")[1]
     assert st["folders_not_found"] == {}
+    assert st["backup_folders_waiting"] == []
+
+
+def test_missing_backup_folder_waits_quietly_and_notifies_when_it_appears(env, monkeypatch):
+    fake, base = env
+    calls = []
+    monkeypatch.setattr(drive, "on_backup_folder_found", calls.append)
+    opts = {"protected_folders": ["Home Assistant", "Home Assistant Backups", "Typo"],
+            "no_read_folders": ["Home Assistant", "Home Assistant Backups"], "hidden_folders": []}
+    json.dump(opts, open(os.environ["DB_OPTIONS"], "w"))
+    drive._rules["time"] = 0.0
+    drive._rules["known_found"] = None
+    fake.files.pop("ha")                       # no "Home Assistant" folder yet
+    fake.files.pop("bk1")
+    fake.add("hab", "Home Assistant Backups", FOLDER)
+    st = get(base, "/api/status")[1]
+    assert st["backup_folders_waiting"] == ["Home Assistant"]
+    assert st["folders_not_found"] == {"protected_folders": ["Typo"]}
+    assert calls == []                         # nothing new at the first check
+    # Home Assistant's own backup is turned on later: the folder appears
+    fake.add("ha2", "Home Assistant", FOLDER)
+    fake.add("inst", "My Home", FOLDER, parents=["ha2"])
+    fake.add("b2", "backup.txt", "text/plain", parents=["inst"], blob=b"secret")
+    drive._rules["time"] = 0.0                 # cache expired
+    st = get(base, "/api/status")[1]
+    assert st["backup_folders_waiting"] == []
+    assert calls == ["Home Assistant"]
+    assert get(base, "/api/read", id="b2")[0] == 403
+    assert http(base, "POST", "/api/trash", {"id": "b2"})[0] == 403
+    drive._rules["time"] = 0.0                 # no second notification
+    get(base, "/api/status")
+    assert calls == ["Home Assistant"]

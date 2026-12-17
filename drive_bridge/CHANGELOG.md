@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4
+- The default backup folder names ("Home Assistant", "Home Assistant Backups") are no longer a warning when they do not exist yet. They are protected automatically as soon as they appear, and Home Assistant shows a notification when that happens.
+- The red warning is kept only for folder names you added yourself that are not found.
+
 ## 0.1.3
 - Default protected and no-read folders now also include "Home Assistant Backups" (the folder used by the Google Drive Backup app).
 - Folder names are matched without case, and names that are not found are shown as a warning (they would protect nothing).

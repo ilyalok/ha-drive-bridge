@@ -102,7 +102,11 @@ def _get(path, params=None):
 _lock = threading.Lock()
 _parents = {}       # id -> (parents list, time)
 _rules = {"time": 0.0, "root": None, "protected": set(), "hidden": set(), "noread": set(),
-          "missing": {}}
+          "missing": {}, "waiting": [], "known_found": None}
+
+# Called with a folder name when a known backup folder (DEFAULT_SENSITIVE)
+# appears in Drive after the app started. Set by server.py to notify the owner.
+on_backup_folder_found = None
 
 
 def _root_id():
@@ -154,13 +158,27 @@ def _refresh_rules(force=False):
     protected = _resolve(opts["protected_folders"], children, missing["protected_folders"])
     hidden = _resolve(opts["hidden_folders"], children, missing["hidden_folders"])
     noread = _resolve(opts["no_read_folders"], children, missing["no_read_folders"])
+    # Known backup folder names that do not exist yet are not an error: they are
+    # protected automatically as soon as they appear. Only other names are warnings.
+    known = {n.casefold() for n in DEFAULT_SENSITIVE}
+    waiting = sorted({n for names in missing.values() for n in names if n.casefold() in known})
+    warnings = {k: [n for n in v if n.casefold() not in known] for k, v in missing.items()}
+    configured = {n.casefold() for n in opts["protected_folders"] + opts["no_read_folders"]}
+    found_now = {n for n in DEFAULT_SENSITIVE
+                 if n.casefold() in configured and n not in waiting}
     with _lock:
+        before = _rules["known_found"]
         _rules["root"] = root
         _rules["protected"] = protected
         _rules["hidden"] = hidden
         _rules["noread"] = noread
-        _rules["missing"] = {k: v for k, v in missing.items() if v}
+        _rules["missing"] = {k: v for k, v in warnings.items() if v}
+        _rules["waiting"] = waiting
+        _rules["known_found"] = found_now
         _rules["time"] = time.time()
+    if before is not None and on_backup_folder_found:
+        for name in sorted(found_now - before):
+            on_backup_folder_found(name)
 
 
 def _parents_of(fid):
@@ -290,6 +308,7 @@ def status():
         "hidden_folder_count": len(_rules["hidden"]),
         "no_read_folder_ids": sorted(_rules["noread"]),
         "folders_not_found": _rules["missing"],
+        "backup_folders_waiting": _rules["waiting"],
     }
 
 

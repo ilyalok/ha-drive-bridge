@@ -209,6 +209,16 @@ class Handler(BaseHTTPRequestHandler):
     do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _refuse
 
 
+def _backup_folder_found(name):
+    log("Backup folder '%s' appeared in Drive; it is now protected and no-read." % name)
+    notify("Drive Bridge: backup folder protected",
+           "The backup folder '%s' now exists in Google Drive. Drive Bridge protects it "
+           "automatically: nothing in it can be changed, and its files are never read." % name)
+
+
+drive.on_backup_folder_found = _backup_folder_found
+
+
 def main():
     oauth.load_client()   # registers known secrets for masking
     oauth.load_token()

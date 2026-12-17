@@ -51,8 +51,14 @@ A private bridge between Home Assistant and the owner's Google Drive.
    names were not found, fix them in the Configuration tab and restart the app.
 
 Folder names are matched against folders at the top level of My Drive (not case
-sensitive). Names that are not found are listed as a warning on the app page and in
-`api/status` (`folders_not_found`), because a wrong name protects nothing.
+sensitive). The rules are re-checked at least every 10 minutes, before any request.
+
+- Default backup folder names that do not exist yet (for example `Home Assistant`, created
+  only when Home Assistant's own Google Drive backup is turned on) are shown as a calm
+  note (`backup_folders_waiting`). They are protected automatically as soon as they
+  appear, and Home Assistant shows a notification when that happens.
+- Names that you added and that are not found are shown as a red warning
+  (`folders_not_found`), because a misspelled name protects nothing.
 
 ## Re-connecting later
 
